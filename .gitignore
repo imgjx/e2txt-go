@@ -1,0 +1,10 @@
+# 编译产物 / 临时文件
+/e2txt-go.exe
+/e2txt-go-fixed.exe
+*.exe
+!bin/*.exe
+
+# 解包/工具残留
+/unpacked/
+/upx_tool/
+*.zip

@@ -33,6 +33,11 @@ type FneLib struct {
 	FileName string            // 文件名（外部传入）
 	Commands map[int32]string  // 命令序号 -> 中文命令名
 	Count    int               // 命令总数 m_nCmdCount
+
+	// 解析状态：ok=正常；其它值表示该库不是标准 LIB_INFO 格式，
+	// 此时不报错、不中断，而是给出可读诊断（命令表为空或部分）。
+	Status string // ok | upx-packed | nonstandard | no-libinfo
+	Reason string // 人类可读的原因说明
 }
 
 // peImage 保存解析 PE 所需的节表信息。
@@ -43,6 +48,7 @@ type peImage struct {
 }
 
 type peSection struct {
+	name       string // 节名（如 .text / .data / .rdata）
 	virtAddr   uint32 // 节 RVA
 	virtSize   uint32 // 节虚拟大小
 	rawOffset  uint32 // 节在文件中的偏移
@@ -69,6 +75,26 @@ func (im *peImage) rvaToOffset(rva uint32) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// fileOffToRVA 把文件偏移转换回 RVA。
+func (im *peImage) fileOffToRVA(off int) (uint32, bool) {
+	for _, s := range im.sections {
+		if off >= int(s.rawOffset) && off < int(s.rawOffset+s.rawSize) {
+			return s.virtAddr + uint32(off-int(s.rawOffset)), true
+		}
+	}
+	return 0, false
+}
+
+// sectionName 返回给定 RVA 所在节的名称。
+func (im *peImage) sectionName(rva uint32) string {
+	for _, s := range im.sections {
+		size := s.virtSize
+		if s.rawSize > size { size = s.rawSize }
+		if rva >= s.virtAddr && rva < s.virtAddr+size { return s.name }
+	}
+	return ""
 }
 
 // cstringAt 从文件偏移读一个以 NUL 结尾的 GBK/ASCII 字符串。
@@ -111,6 +137,7 @@ func readPE(data []byte) (*peImage, error) {
 		o := secOff + i*40
 		if o+40 > len(data) { break }
 		im.sections = append(im.sections, peSection{
+			name:      strings.TrimRight(string(im.data[o:o+8]), "\x00"),
 			virtAddr:  im.u32(o + 12),
 			virtSize:  im.u32(o + 8),
 			rawSize:   im.u32(o + 16),
@@ -155,26 +182,73 @@ func (im *peImage) readStructField(libOff int, fieldOff int) uint32 {
 }
 
 // LoadFne 静态解析 .fne/.fnr 字节，提取命令表。
+//
+// 对标准 LIB_INFO 库返回完整命令表；对非标准库（UPX 加壳、Lua 驱动、
+// Delphi 编译、纯 IDE 插件等）不视为致命错误，而是返回带 Status/Reason
+// 的 FneLib，命令表为空或部分，便于上层展示诊断而非直接失败。
 func LoadFne(data []byte, fileName string) (*FneLib, error) {
+	lib := &FneLib{FileName: fileName, Commands: map[int32]string{}}
 	im, err := readPE(data)
-	if err != nil { return nil, err }
+	if err != nil {
+		// 连 PE 都不是：保留错误（真正的无效文件）
+		return nil, err
+	}
+
+	// 先识别 UPX 壳（节名 UPX0/UPX1 + UPX! 标记）。加壳文件的结构被压缩，
+	// 静态解析必然失败，直接给出明确诊断，避免误导为“格式错误”。
+	if isUpxPacked(im) {
+		lib.Status = "upx-packed"
+		lib.Reason = "该库为 UPX 加壳，需先脱壳（upx -d）才能静态解析命令表"
+		lib.Name = guessLibName(im)
+		return lib, nil
+	}
 
 	// 扫描 LIB_INFO.m_dwLibFormatVer magic。
+	//
+	// 注意：不能取第一个命中就用。真实 .fne 中该常量往往先出现在 .text
+	// 代码段（编译器生成的版本比较指令），真正的 LIB_INFO 在 .data/.rdata。
+	// 原实现取首个命中并 break，会把代码段误判成库信息，解出 0 条命令。
+	// 这里遍历全部候选并打分，选库名可读、命令表可解析的最优项。
 	magicBytes := []byte{0x65, 0x2D, 0x31, 0x01} // 0x01312D65 little-endian
 	libOff := -1
+	bestScore := -1
 	for i := 0; i+4 <= len(data); i++ {
-		if data[i] == magicBytes[0] && data[i+1] == magicBytes[1] &&
-			data[i+2] == magicBytes[2] && data[i+3] == magicBytes[3] {
-			// 粗校验：m_nMajorVersion(off+8) 应 >0，m_szName(off+36) 指针非0
-			if im.u32(i+8) > 0 && im.u32(i+36) != 0 {
-				libOff = i
-				break
+		if data[i] != magicBytes[0] || data[i+1] != magicBytes[1] ||
+			data[i+2] != magicBytes[2] || data[i+3] != magicBytes[3] {
+			continue
+		}
+		if i+108 > len(data) { continue }
+		name := im.ptrCString(im.u32(i + 36))
+		count := int32(im.u32(i + 100))
+		// 硬条件：库名可读、命令数合理。count==0 是合法的（.fnr 运行时库
+		// 或纯类库会把命令表剥离），不能因此排除。
+		if name == "" || count < 0 || count > 100000 { continue }
+		score := 3
+		if im.ptrCString(im.u32(i+4)) != "" { score++ } // GUID 可读
+		if rva, ok := im.fileOffToRVA(i); ok && im.sectionName(rva) == ".text" {
+			score -= 2 // 代码段的常量是误命中
+		}
+		if count > 0 {
+			if base, ok := im.commandArrayOffset(im.u32(i + 104)); ok &&
+				im.ptrCString(im.u32(base)) != "" {
+				score += 4
 			}
 		}
+		if score > bestScore {
+			bestScore = score
+			libOff = i
+		}
 	}
-	if libOff < 0 { return nil, errors.New("未找到 LIB_INFO（magic 0x01312D65）") }
+	if libOff < 0 {
+		// 无标准 LIB_INFO：尝试提取可读库名，给出非标准格式诊断。
+		lib.Status = "nonstandard"
+		lib.Name = guessLibName(im)
+		lib.Reason = "未找到标准 LIB_INFO（magic 0x01312D65）；该库可能是非标准格式" +
+			"（Lua 驱动 / Delphi 编译 / IDE 插件），无法静态提取命令表"
+		return lib, nil
+	}
 
-	lib := &FneLib{FileName: fileName, Commands: map[int32]string{}}
+	lib.Status = "ok"
 	lib.Name = im.ptrCString(im.readStructField(libOff, 36))
 	lib.Guid = im.ptrCString(im.readStructField(libOff, 4))
 
@@ -195,6 +269,113 @@ func LoadFne(data []byte, fileName string) (*FneLib, error) {
 		if name != "" { lib.Commands[i] = name }
 	}
 	return lib, nil
+}
+
+// isUpxPacked 判断是否为 UPX 加壳文件：存在 UPX0/UPX1 节且有 UPX! 标记。
+func isUpxPacked(im *peImage) bool {
+	hasUpxSec := false
+	for _, s := range im.sections {
+		if strings.HasPrefix(strings.ToUpper(s.name), "UPX") { hasUpxSec = true; break }
+	}
+	if !hasUpxSec { return false }
+	return indexBytes(im.data, []byte("UPX!")) >= 0
+}
+
+// indexBytes 在字节片中查找子串，返回下标，找不到返回 -1。
+func indexBytes(data, sub []byte) int {
+	if len(sub) == 0 || len(data) < len(sub) { return -1 }
+	for i := 0; i+len(sub) <= len(data); i++ {
+		matched := true
+		for j := range sub {
+			if data[i+j] != sub[j] { matched = false; break }
+		}
+		if matched { return i }
+	}
+	return -1
+}
+
+// guessLibName 在无法定位 LIB_INFO 时确定库名，优先级：
+// PE 版本信息（ProductName/FileDescription）> 数据段中文串猜测 > 文件名。
+func guessLibName(im *peImage) string {
+	if v := versionInfoName(im); v != "" { return v }
+	if g := scanCjkLibName(im); g != "" { return g }
+	return ""
+}
+
+// versionInfoName 从 PE 的 VS_VERSIONINFO 资源里提取 ProductName / FileDescription。
+// 非标准库没有 LIB_INFO，但版本资源往往有正确的产品名（如 Exui/jedi/VCLBase）。
+func versionInfoName(im *peImage) string {
+	for _, key := range []string{"ProductName", "FileDescription"} {
+		kb := encodeUTF16LE(key)
+		for p := indexBytes(im.data, kb); p >= 0; {
+			block := p - 6 // String 块头：wLength/wValueLength/wType 各 2 字节
+			if block >= 0 && block+6 <= len(im.data) {
+				wLength := int(binary.LittleEndian.Uint16(im.data[block:]))
+				wValueLen := int(binary.LittleEndian.Uint16(im.data[block+2:]))
+				if wValueLen > 0 && wValueLen < 200 && wLength > 0 && wLength < 4096 {
+					valpos := p + len(kb) + 2 // 跳过 key 结尾的 NUL
+					if rel := valpos - block; rel%4 != 0 {
+						valpos += 4 - rel%4
+					}
+					if valpos+wValueLen*2 <= len(im.data) {
+						var sb strings.Builder
+						ok := true
+						for i := 0; i < wValueLen; i++ {
+							r := rune(binary.LittleEndian.Uint16(im.data[valpos+i*2:]))
+							if r == 0 { break } // 字符串值以 NUL 结尾，遇到即止
+							if r < 32 { ok = false; break }
+							sb.WriteRune(r)
+						}
+						s := strings.TrimSpace(sb.String())
+						if ok && s != "" { return s }
+					}
+				}
+			}
+			// 从当前命中之后继续搜索，绝对定位下一个候选
+			next := indexBytes(im.data[p+1:], kb)
+			if next < 0 { break }
+			p = p + 1 + next
+		}
+	}
+	return ""
+}
+
+// encodeUTF16LE 把 ASCII 字符串编码成 UTF-16LE 字节。
+func encodeUTF16LE(s string) []byte {
+	out := make([]byte, 0, len(s)*2)
+	for _, r := range s {
+		out = append(out, byte(r), byte(r>>8))
+	}
+	return out
+}
+
+// scanCjkLibName 在数据段中扫描连续 GBK 中文串，取一个最像“库名”的。
+func scanCjkLibName(im *peImage) string {
+	for _, s := range im.sections {
+		up := strings.ToUpper(s.name)
+		if s.name == ".text" || strings.HasPrefix(up, "UPX") { continue }
+		start := int(s.rawOffset)
+		end := start + int(s.rawSize)
+		if start >= len(im.data) { continue }
+		if end > len(im.data) { end = len(im.data) }
+		seg := im.data[start:end]
+		pos := 0
+		for pos < len(seg) {
+			for pos < len(seg) && seg[pos] == 0 { pos++ }
+			begin := pos
+			for pos < len(seg) && seg[pos] != 0 { pos++ }
+			raw := seg[begin:pos]
+			if len(raw) < 6 || len(raw) > 60 { continue }
+			str := gbk.Decode(raw)
+			cjk, total := 0, 0
+			for _, r := range str {
+				total++
+				if r >= 0x4E00 && r <= 0x9FFF { cjk++ }
+			}
+			if total > 0 && cjk >= 3 && cjk*2 >= total { return str }
+		}
+	}
+	return ""
 }
 
 // commandArrayOffset 把 CMD_INFO 数组指针转换为文件偏移。

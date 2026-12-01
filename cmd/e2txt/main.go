@@ -26,7 +26,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.1.1"
+const version = "0.2.0"
 
 func main() {
 	mode := flag.String("mode", "info", "运行模式: info | view | source | json | build")
@@ -58,10 +58,19 @@ func main() {
 		}
 		loaded = append(loaded, lib)
 		epl.RegisterFne(lib)
-		fmt.Fprintf(os.Stderr, "已载入支持库: %s（%d 条命令）\n", lib.Name, lib.Count)
+		if lib.Status != "" && lib.Status != "ok" {
+			fmt.Fprintf(os.Stderr, "已载入支持库（非标准）: %s [%s] %s\n", lib.FileName, lib.Status, lib.Reason)
+		} else {
+			fmt.Fprintf(os.Stderr, "已载入支持库: %s（%d 条命令）\n", lib.Name, lib.Count)
+		}
 	}
 	if *fneListMode {
 		for _, lib := range loaded {
+			if lib.Status != "" && lib.Status != "ok" {
+				fmt.Printf("=== %s | %s | 状态=%s | 0 命令 ===\n", lib.FileName, lib.Name, lib.Status)
+				fmt.Printf("    %s\n", lib.Reason)
+				continue
+			}
 			fmt.Printf("=== %s | %s | GUID=%s | %d 命令 ===\n", lib.FileName, lib.Name, lib.Guid, lib.Count)
 			for id := int32(0); id < int32(lib.Count); id++ {
 				if n, ok := lib.Commands[id]; ok { fmt.Printf("  %4d  %s\n", id, n) }
