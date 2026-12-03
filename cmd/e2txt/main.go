@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"e2txt-go/pkg/epl"
@@ -99,8 +98,8 @@ func banner() {
 	fmt.Println("  2. 打包 文本源码 → .e（基于原始 .e 无损重建）")
 	fmt.Println("  3. 查看 .e 工程信息")
 	fmt.Println("  4. 列出支持库命令表 (.fne/.fnr)")
-	fmt.Println("  5. 载入项目内置支持库（用于命令名还原）")
-	fmt.Println("  6. 查看内置支持库列表")
+	fmt.Println("  5. 载入内置命令配对表（用于命令名还原）")
+	fmt.Println("  6. 查看内置命令配对表")
 	fmt.Println("  7. 拖拽使用说明")
 	fmt.Println("  8. 显示横幅")
 	fmt.Println("  9. 显示命令行参数说明")
@@ -146,90 +145,25 @@ func handleDropped(args []string) {
 	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 }
 
-/* ==================== 内置支持库 ==================== */
+/* ==================== 内置命令配对表 ==================== */
 
-// bundledLibDir 返回内置支持库目录：优先 exe 同目录 libs/，其次当前工作目录 libs/。
-func bundledLibDir() string {
-	exe, err := os.Executable()
-	if err == nil {
-		d := filepath.Join(filepath.Dir(exe), "libs")
-		if _, err := os.Stat(d); err == nil {
-			return d
-		}
-	}
-	if _, err := os.Stat("libs"); err == nil {
-		abs, _ := filepath.Abs("libs")
-		return abs
-	}
-	return ""
-}
-
-// autoLoadBundled 载入项目内置的全部支持库（静默模式只输出统计）。
+// autoLoadBundled 注册 exe 内置的「命令号→名称」配对表（不含库二进制，零外部依赖）。
 func autoLoadBundled(verbose bool) {
-	dir := bundledLibDir()
-	if dir == "" {
-		if verbose {
-			fmt.Println("未找到内置支持库目录 libs/（应与程序放在同一目录）。")
-		}
-		return
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if verbose {
-			fmt.Printf("读取内置库失败: %v\n", err)
-		}
-		return
-	}
-	ok, skipped := 0, 0
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(e.Name()))
-		if ext != ".fne" && ext != ".fnr" {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		lib, err := epl.LoadFne(raw, e.Name())
-		if err != nil || lib == nil {
-			skipped++
-			continue
-		}
-		epl.RegisterFne(lib)
-		ok++
-	}
+	n := epl.RegisterBuiltinCmds()
+	libs, cmds := epl.BuiltinCmdSummary()
 	if verbose {
-		fmt.Printf("已载入内置支持库 %d 个（跳过 %d 个）。\n", ok, skipped)
+		fmt.Printf("已注册内置命令配对表：%d 个库 / %d 条命令（本次新增 %d 个库）。\n", libs, cmds, n)
 	} else {
-		fmt.Printf("已自动载入内置支持库 %d 个。\n", ok)
+		fmt.Printf("已启用内置命令配对表（%d 库 / %d 条命令）。\n", libs, cmds)
 	}
 }
 
 func listBundled() {
-	dir := bundledLibDir()
-	if dir == "" {
-		fmt.Println("未找到内置支持库目录 libs/。")
-		return
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		fmt.Printf("读取失败: %v\n", err)
-		return
-	}
-	var names []string
-	for _, e := range entries {
-		ext := strings.ToLower(filepath.Ext(e.Name()))
-		if !e.IsDir() && (ext == ".fne" || ext == ".fnr") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	fmt.Printf("内置支持库共 %d 个（目录: %s）:\n", len(names), dir)
-	for _, n := range names {
-		fmt.Println("  " + n)
+	libs, cmds := epl.BuiltinCmdSummary()
+	list := epl.BuiltinCmdList()
+	fmt.Printf("内置命令配对表：%d 个库 / %d 条命令\n", libs, cmds)
+	for _, b := range list {
+		fmt.Printf("  %-24s %-20s %4d 条\n", b.File, b.Name, b.Count)
 	}
 }
 
@@ -356,7 +290,7 @@ func cliMain() {
 	flag.Var(&fnes, "fne", "支持库文件 .fne/.fnr（可重复或逗号分隔），用于还原任意库的命令名")
 	fneListMode := flag.Bool("fne-list", false, "仅列出 -fne 指定的支持库命令表并退出")
 	showVer := flag.Bool("version", false, "显示版本")
-	autoLib := flag.Bool("auto-libs", false, "自动载入项目内置 libs/ 下的全部支持库")
+	noBuiltin := flag.Bool("no-builtin", false, "禁用内置命令配对表（默认启用）")
 	flag.Parse()
 
 	if *showVer {
@@ -366,18 +300,8 @@ func cliMain() {
 
 	// 加载 .fne 命令表。
 	var loaded []*epl.FneLib
-	if *autoLib {
-		dir := bundledLibDir()
-		if dir != "" {
-			if ents, err := os.ReadDir(dir); err == nil {
-				for _, e := range ents {
-					ext := strings.ToLower(filepath.Ext(e.Name()))
-					if !e.IsDir() && (ext == ".fne" || ext == ".fnr") {
-						fnes = append(fnes, filepath.Join(dir, e.Name()))
-					}
-				}
-			}
-		}
+	if !*noBuiltin {
+		epl.RegisterBuiltinCmds()
 	}
 	for _, path := range fnes {
 		raw, err := os.ReadFile(path)
@@ -485,7 +409,7 @@ func cliUsage() {
 	fmt.Println("  e2txt-go.exe <文件.e.txt>            拖拽：打包为 .rebuilt.e")
 	fmt.Println("  e2txt-go.exe <文件.fne>              拖拽：列出命令表")
 	fmt.Println("  e2txt-go.exe -mode <info|view|source|json|build> -src <文件.e> [-dst <输出>] [-fne <库>]")
-	fmt.Println("  -auto-libs - 自动载入 libs/ 下全部内置支持库")
+	fmt.Println("  -no-builtin - 禁用内置命令配对表（默认已内置 2911 条命令，零外部文件）")
 	fmt.Println("  -fne-list  - 列出支持库命令表")
 }
 
