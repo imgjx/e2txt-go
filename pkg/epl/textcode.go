@@ -1,6 +1,7 @@
 package epl
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -342,13 +343,37 @@ func firstOr(ps []Expr, i int) Expr {
 	return nil
 }
 
+// resourceMarker / resourceMarkerEnd 标记常量里的二进制资源（字节集/图片/声音等）。
+// 采用 base64 内联，使导出的文本成为「完整源码」：外部工具/AI 可直接读出并还原原始字节。
+const (
+	resourceMarker    = "<资源base64:"
+	resourceMarkerEnd = ">"
+)
+
+// encodeResource 把二进制资源编码为可内联的 base64 文本。
+func encodeResource(b []byte) string {
+	return resourceMarker + base64.StdEncoding.EncodeToString(b) + resourceMarkerEnd
+}
+
+// DecodeResource 把「<资源base64:...>」还原为原始字节；不是资源标记时返回 nil, false。
+func DecodeResource(s string) ([]byte, bool) {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, resourceMarker) || !strings.HasSuffix(s, resourceMarkerEnd) {
+		return nil, false
+	}
+	inner := s[len(resourceMarker) : len(s)-len(resourceMarkerEnd)]
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(inner))
+	if err != nil { return nil, false }
+	return b, true
+}
+
 func constValue(c *ConstantInfo, nm *NameMap) string {
 	switch v := c.Value.(type) {
 	case nil: return ""
 	case string: return "“" + v + "”"
 	case bool: if v { return "真" }; return "假"
 	case float64: return fmt.Sprintf("%g", v)
-	case []byte: return fmt.Sprintf("<资源: %d 字节>", len(v))
+	case []byte: return encodeResource(v)
 	}
 	return ""
 }

@@ -266,7 +266,7 @@ func LoadFne(data []byte, fileName string) (*FneLib, error) {
 		if entryOff+fneCmdInfoSize > len(data) { break }
 		namePtr := im.u32(entryOff) // m_szName
 		name := im.ptrCString(namePtr)
-		if name != "" { lib.Commands[i] = name }
+		if validCommandName(name) { lib.Commands[i] = name }
 	}
 	return lib, nil
 }
@@ -403,6 +403,20 @@ func RegisterFne(libs ...*FneLib) { fneLibs = append(fneLibs, libs...) }
 // ResetFne 清空已注册的 .fne 库（用于测试或重复加载）。
 func ResetFne() { fneLibs = nil }
 
+// validCommandName 判断从支持库读出的命令名是否可用。
+// 部分支持库（如 commobj/sqlite3/iext3 等）把未命名或保留的命令槽
+// 在 DLL 内直接写成字面 "???"，若原样输出会在解包文本中形成看似乱码的内容。
+// 这类占位名一律视为无效，交由上层退化为「库名.命令#N」占位。
+func validCommandName(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" { return false }
+	for _, r := range s {
+		if r == '?' || r == '？' || r == ' ' || r == '\t' { continue }
+		return true
+	}
+	return false
+}
+
 // lookupFneCommand 从已注册 .fne 库中按命令号查命令名。
 func lookupFneCommand(lib *LibraryRef, methodID int32) string {
 	if lib == nil || len(fneLibs) == 0 { return "" }
@@ -418,7 +432,7 @@ func lookupFneCommand(lib *LibraryRef, methodID int32) string {
 			if fbase == file { matched = true }
 		}
 		if matched {
-			if v, ok := fl.Commands[methodID]; ok { return v }
+			if v, ok := fl.Commands[methodID]; ok && validCommandName(v) { return v }
 		}
 	}
 	return ""

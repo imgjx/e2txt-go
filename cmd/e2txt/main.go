@@ -1,8 +1,9 @@
 // e2txt-go：易语言 .e 源码逆向工具（Go 实现）。
 //
 //   - 双击无参数启动：交互菜单，不闪退
-//   - 拖拽文件到 exe：.e 解包 / .e.txt 打包 / .fne 列命令表
-//   - 命令行：-mode info|view|source|json|build -src <文件> ...
+//   - 拖拽文件到 exe：.e 解包 / .e.txt 打包 / .fne 列命令表 / 目录源码包打包
+//   - 命令行：-mode info|view|source|json|build|dir|dirbuild|dir2txt|txt2dir -src <文件> ...
+//   - 双模式：单文件 .e.txt（AI 改一个 txt 快）与目录模式（拆分小文件，便于手改）互相转义
 package main
 
 import (
@@ -29,7 +30,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.2.1"
+const version = "0.2.2"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
@@ -38,7 +39,7 @@ func main() {
 		return
 	}
 
-	// 拖拽场景：第一个参数不以 '-' 开头，且不是已知 flag 的值 → 直接处理文件。
+	// 拖拽场景：第一个参数不以 '-' 开头 → 直接处理文件/目录。
 	if !strings.HasPrefix(os.Args[1], "-") {
 		handleDropped(os.Args[1:])
 		return
@@ -54,7 +55,7 @@ func interactiveMenu() {
 	reader := bufio.NewReader(os.Stdin)
 	banner()
 	for {
-		fmt.Print("\n请选择 [1-9, 0退出]: ")
+		fmt.Print("\n请选择 [1-9, A-D, 0退出]: ")
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			// stdin 被关闭（如某些双击环境）：等待回车后退出，避免闪关。
@@ -62,14 +63,14 @@ func interactiveMenu() {
 			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 			return
 		}
-		choice := strings.TrimSpace(line)
+		choice := strings.ToUpper(strings.TrimSpace(line))
 		switch choice {
-		case "0", "q", "Q", "exit":
+		case "0", "Q", "EXIT":
 			return
 		case "1":
-			promptPath(reader, "解包", func(p string) { doUnpack(p, "") })
+			promptPath(reader, "解包为单文件", func(p string) { doUnpack(p, "") })
 		case "2":
-			promptPath(reader, "打包", func(p string) { doPack(p, "") })
+			promptPath(reader, "单文件打包", func(p string) { doPack(p, "") })
 		case "3":
 			promptPath(reader, "查看信息", func(p string) { doInfo(p) })
 		case "4":
@@ -78,14 +79,22 @@ func interactiveMenu() {
 			autoLoadBundled(true)
 		case "6":
 			listBundled()
+		case "A":
+			promptPath(reader, "解包为目录", func(p string) { doUnpackDir(p, "") })
+		case "B":
+			promptPath(reader, "目录打包", func(p string) { doPackDir(p, "") })
+		case "C":
+			promptPath(reader, "目录转单文件txt", func(p string) { doDir2Txt(p, "") })
+		case "D":
+			promptPath(reader, "单文件转目录", func(p string) { doTxt2Dir(p, "") })
 		case "7":
-			fmt.Println("提示：也可以直接把 .e / .e.txt / .fne 文件拖到本程序图标上。")
+			fmt.Println("提示：把 .e / .e.txt / .fne 文件或目录源码包拖到本程序图标上即可自动处理。")
 		case "8":
 			banner()
 		case "9":
 			cliUsage()
 		default:
-			fmt.Println("无效选项，请输入 0-9。")
+			fmt.Println("无效选项，请重新输入。")
 		}
 	}
 }
@@ -94,20 +103,22 @@ func banner() {
 	fmt.Println("============================================================")
 	fmt.Printf("  e2txt-go v%s  易语言源码解包/打包工具\n", version)
 	fmt.Println("============================================================")
-	fmt.Println("  1. 解包 .e → 文本源码 (.e.txt)")
-	fmt.Println("  2. 打包 文本源码 → .e（基于原始 .e 无损重建）")
-	fmt.Println("  3. 查看 .e 工程信息")
-	fmt.Println("  4. 列出支持库命令表 (.fne/.fnr)")
-	fmt.Println("  5. 载入内置命令配对表（用于命令名还原）")
-	fmt.Println("  6. 查看内置命令配对表")
-	fmt.Println("  7. 拖拽使用说明")
-	fmt.Println("  8. 显示横幅")
-	fmt.Println("  9. 显示命令行参数说明")
-	fmt.Println("  0. 退出")
+	fmt.Println("  【单文件模式】")
+	fmt.Println("   1. 解包 .e → 单文件 .e.txt（AI 改一个 txt 快）")
+	fmt.Println("   2. 打包 单文件 .e.txt → .e（基于原始 .e 无损重建）")
+	fmt.Println("  【目录模式】（大工程拆成多个小文件，便于手改）")
+	fmt.Println("   A. 解包 .e → 目录（每个子程序一个 txt，资源 base64 内联）")
+	fmt.Println("   B. 打包 目录 → .e（自包含，字节级无损）")
+	fmt.Println("   C. 目录 → 单文件 .e.txt")
+	fmt.Println("   D. 单文件 .e.txt → 目录")
+	fmt.Println("  【其它】")
+	fmt.Println("   3. 查看 .e 工程信息      4. 列出支持库命令表 (.fne/.fnr)")
+	fmt.Println("   5. 载入内置命令配对表    6. 查看内置命令配对表")
+	fmt.Println("   7. 使用说明  8. 横幅  9. 命令行参数  0. 退出")
 }
 
 func promptPath(reader *bufio.Reader, action string, fn func(string)) {
-	fmt.Printf("请输入%s的文件路径（输入空行返回菜单）: ", action)
+	fmt.Printf("请输入%s的路径（输入空行返回菜单）: ", action)
 	line, _ := reader.ReadString('\n')
 	p := strings.TrimSpace(strings.Trim(line, `"`))
 	if p == "" {
@@ -119,8 +130,7 @@ func promptPath(reader *bufio.Reader, action string, fn func(string)) {
 /* ==================== 拖拽处理 ==================== */
 
 func handleDropped(args []string) {
-	fmt.Printf("e2txt-go v%s — 拖拽模式，共 %d 个文件\n", version, len(args))
-	// 拖拽时自动载入内置支持库，保证命令名还原。
+	fmt.Printf("e2txt-go v%s — 拖拽模式，共 %d 项\n", version, len(args))
 	autoLoadBundled(false)
 
 	for _, raw := range args {
@@ -128,17 +138,25 @@ func handleDropped(args []string) {
 		if p == "" {
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(p))
 		fmt.Printf("\n>>> 处理: %s\n", p)
+		info, statErr := os.Stat(p)
+		if statErr == nil && info.IsDir() {
+			// 拖入目录 → 目录打包（若目录内含原始工程 base64）
+			doPackDir(p, "")
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(p))
 		switch ext {
 		case ".e", ".ec":
+			// 双模式：同时生成单文件 txt 与目录源码包，供不同编辑习惯选用。
 			doUnpack(p, "")
+			doUnpackDir(p, "")
 		case ".txt":
 			doPack(p, "")
 		case ".fne", ".fnr":
 			doFneListSingle(p)
 		default:
-			fmt.Printf("    未识别的文件类型 %s（支持 .e/.e.txt/.fne/.fnr）\n", ext)
+			fmt.Printf("    未识别的文件类型 %s（支持 .e/.e.txt/.fne/.fnr 或目录）\n", ext)
 		}
 	}
 	fmt.Println("\n处理完成。按回车键关闭窗口...")
@@ -188,31 +206,46 @@ func doUnpack(src, dst string) {
 		fmt.Printf("    ERROR 写入失败: %v\n", err)
 		return
 	}
-	fmt.Printf("    解包成功: %s (%d 字节, %d 行)\n", dst, len(text), strings.Count(text, "\n")+1)
+	fmt.Printf("    单文件解包成功: %s (%d 字节, %d 行)\n", dst, len(text), strings.Count(text, "\n")+1)
+}
+
+// findOriginalE 依据文本文件路径找到同名原始 .e。
+func findOriginalE(base string) string {
+	orig := base
+	if strings.HasSuffix(strings.ToLower(orig), ".e.txt") {
+		orig = orig[:len(orig)-len(".e.txt")]
+	} else if strings.HasSuffix(strings.ToLower(orig), ".txt") {
+		orig = orig[:len(orig)-len(".txt")]
+	}
+	for _, cand := range []string{orig + ".e", orig + ".ec"} {
+		if _, err := os.Stat(cand); err == nil { return cand }
+	}
+	return ""
 }
 
 func doPack(src, dst string) {
 	// 本项目不含文本→.e 的完整编译器；打包采用「找到同名原始 .e → 无损重建」。
-	// 若文本来自解包产物 xxx.e.txt，则原始工程为 xxx.e。
-	base := src
-	if strings.HasSuffix(strings.ToLower(base), ".e.txt") {
-		base = base[:len(base)-len(".e.txt")]
-	} else if strings.HasSuffix(strings.ToLower(base), ".txt") {
-		base = base[:len(base)-len(".txt")]
-	}
-	orig := base + ".e"
-	if _, err := os.Stat(orig); err != nil {
-		orig = base + ".ec"
-		if _, err := os.Stat(orig); err != nil {
-			fmt.Printf("    ERROR 打包需要原始工程文件 %s.e（文本→.e 完整编译器未包含在本工具中）\n", base)
+	orig := findOriginalE(src)
+	if orig == "" {
+		// 若存在同名目录源码包，则优先用其自包含原始工程。
+		dir := dirPathFor(src)
+		if _, _, err := epl.DirLoad(dir); err == nil {
+			writeRebuiltFromDir(dir, dirPathOut(src, dir))
 			return
 		}
+		fmt.Printf("    ERROR 打包需要原始工程文件 %s.e（文本→.e 完整编译器未包含在本工具中）\n", stringsTrimExt(src))
+		return
 	}
 	data, err := os.ReadFile(orig)
 	if err != nil {
 		fmt.Printf("    ERROR 读取原始工程失败: %v\n", err)
 		return
 	}
+	writeRebuilt(data, dst, "单文件打包")
+}
+
+// writeRebuilt 把原始 .e 字节写出为重建文件并做往返校验。
+func writeRebuilt(data []byte, dst, action string) {
 	f, err := epl.Load(data)
 	if err != nil {
 		fmt.Printf("    ERROR 解析原始工程失败: %v\n", err)
@@ -224,7 +257,7 @@ func doPack(src, dst string) {
 		return
 	}
 	if dst == "" {
-		dst = stringsTrimExt(orig) + ".rebuilt.e"
+		dst = "工程.rebuilt.e"
 	}
 	if err := os.WriteFile(dst, out, 0644); err != nil {
 		fmt.Printf("    ERROR 写入失败: %v\n", err)
@@ -235,7 +268,123 @@ func doPack(src, dst string) {
 	} else {
 		fmt.Println("    往返校验通过（字节级无损）")
 	}
-	fmt.Printf("    打包成功: %s (%d 字节)\n", dst, len(out))
+	fmt.Printf("    %s成功: %s (%d 字节)\n", action, dst, len(out))
+}
+
+func writeRebuiltFromDir(dir, dst string) {
+	_, data, err := epl.DirLoad(dir)
+	if err != nil {
+		fmt.Printf("    ERROR 目录读取失败: %v\n", err)
+		return
+	}
+	writeRebuilt(data, dst, "目录打包")
+}
+
+func doUnpackDir(src, dst string) {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		fmt.Printf("    ERROR 读取失败: %v\n", err)
+		return
+	}
+	f, err := epl.Load(data)
+	if err != nil {
+		fmt.Printf("    ERROR 解析失败: %v\n", err)
+		return
+	}
+	if dst == "" {
+		dst = src + ".dir"
+	}
+	n, err := epl.DirUnpack(f, data, dst)
+	if err != nil {
+		fmt.Printf("    ERROR 目录解包失败: %v\n", err)
+		return
+	}
+	fmt.Printf("    目录解包成功: %s (%d 个文件)\n", dst, n)
+}
+
+func doPackDir(src, dst string) {
+	f, data, err := epl.DirLoad(src)
+	if err != nil {
+		fmt.Printf("    ERROR 目录打包失败: %v\n", err)
+		return
+	}
+	if dst == "" {
+		base := strings.TrimSuffix(src, filepath.Ext(src)) // 去掉 .dir
+		if strings.HasSuffix(strings.ToLower(base), ".e") {
+			dst = base + ".rebuilt.e"
+		} else {
+			dst = base + ".e"
+		}
+	}
+	out, err := epl.Save(f)
+	if err != nil {
+		fmt.Printf("    ERROR 重建失败: %v\n", err)
+		return
+	}
+	if err := os.WriteFile(dst, out, 0644); err != nil {
+		fmt.Printf("    ERROR 写入失败: %v\n", err)
+		return
+	}
+	if err := epl.VerifyRoundTrip(f); err != nil {
+		fmt.Printf("    WARN 往返校验未通过: %v\n", err)
+	} else {
+		fmt.Println("    往返校验通过（字节级无损）")
+	}
+	fmt.Printf("    目录打包成功: %s (%d 字节)\n", dst, len(out))
+	_ = data
+}
+
+func doDir2Txt(src, dst string) {
+	text, err := epl.DirToText(src)
+	if err != nil {
+		fmt.Printf("    ERROR 目录转单文件失败: %v\n", err)
+		return
+	}
+	if dst == "" {
+		base := strings.TrimSuffix(src, filepath.Ext(src)) // 去掉 .dir
+		dst = base + ".e.txt"
+	}
+	if err := os.WriteFile(dst, []byte(text), 0644); err != nil {
+		fmt.Printf("    ERROR 写入失败: %v\n", err)
+		return
+	}
+	fmt.Printf("    目录转单文件成功: %s (%d 字节, %d 行)\n", dst, len(text), strings.Count(text, "\n")+1)
+}
+
+func doTxt2Dir(src, dst string) {
+	orig := findOriginalE(src)
+	if orig == "" {
+		fmt.Printf("    ERROR 单文件转目录需要同名原始 .e（%s.e）\n", stringsTrimExt(src))
+		return
+	}
+	data, err := os.ReadFile(orig)
+	if err != nil {
+		fmt.Printf("    ERROR 读取原始工程失败: %v\n", err)
+		return
+	}
+	if dst == "" {
+		dst = dirPathFor(src)
+	}
+	n, err := epl.TextToDir(data, dst)
+	if err != nil {
+		fmt.Printf("    ERROR 转换失败: %v\n", err)
+		return
+	}
+	fmt.Printf("    单文件转目录成功: %s (%d 个文件)\n", dst, n)
+}
+
+// dirPathFor 依据 txt 路径推导目录源码包路径。
+func dirPathFor(src string) string {
+	if strings.HasSuffix(strings.ToLower(src), ".e.txt") {
+		return src[:len(src)-len(".txt")] + ".dir"
+	}
+	return src + ".dir"
+}
+
+// dirPathOut 依据 txt 路径推导从目录包重建的输出路径。
+func dirPathOut(src, dir string) string {
+	base := strings.TrimSuffix(src, filepath.Ext(src))
+	return base + ".rebuilt.e"
 }
 
 func doInfo(src string) {
@@ -283,9 +432,9 @@ func printFneLib(lib *epl.FneLib) {
 /* ==================== 原有命令行模式 ==================== */
 
 func cliMain() {
-	mode := flag.String("mode", "info", "运行模式: info | view | source | json | build")
-	src := flag.String("src", "", "源 .e / .ec 文件")
-	dst := flag.String("dst", "", "输出文件（source/json/build 模式）")
+	mode := flag.String("mode", "info", "运行模式: info|view|source|json|build|dir|dirbuild|dir2txt|txt2dir")
+	src := flag.String("src", "", "源 .e / .ec 文件，或目录源码包")
+	dst := flag.String("dst", "", "输出文件/目录（source/json/build/dir/... 模式）")
 	var fnes stringList
 	flag.Var(&fnes, "fne", "支持库文件 .fne/.fnr（可重复或逗号分隔），用于还原任意库的命令名")
 	fneListMode := flag.Bool("fne-list", false, "仅列出 -fne 指定的支持库命令表并退出")
@@ -328,6 +477,27 @@ func cliMain() {
 		}
 		return
 	}
+
+	// 目录模式：输入输出都是目录/文本，不走单文件 Load 流程。
+	switch *mode {
+	case "dir":
+		if *src == "" { cliUsage(); os.Exit(1) }
+		doUnpackDir(*src, *dst)
+		return
+	case "dirbuild":
+		if *src == "" { cliUsage(); os.Exit(1) }
+		doPackDir(*src, *dst)
+		return
+	case "dir2txt":
+		if *src == "" { cliUsage(); os.Exit(1) }
+		doDir2Txt(*src, *dst)
+		return
+	case "txt2dir":
+		if *src == "" { cliUsage(); os.Exit(1) }
+		doTxt2Dir(*src, *dst)
+		return
+	}
+
 	if *src == "" {
 		cliUsage()
 		os.Exit(1)
@@ -397,19 +567,25 @@ func cliMain() {
 		}
 		fmt.Printf("已生成 .e: %s (%d 字节)\n", dstPath, len(out))
 	default:
-		fmt.Fprintf(os.Stderr, "ERROR: 未知模式 %q（可选 info|view|source|json|build）\n", *mode)
+		fmt.Fprintf(os.Stderr, "ERROR: 未知模式 %q\n", *mode)
 		os.Exit(1)
 	}
 }
 
 func cliUsage() {
 	fmt.Println("用法:")
-	fmt.Println("  e2txt-go.exe                         双击：交互菜单（不闪退）")
-	fmt.Println("  e2txt-go.exe <文件.e>                拖拽：解包为 .e.txt")
-	fmt.Println("  e2txt-go.exe <文件.e.txt>            拖拽：打包为 .rebuilt.e")
-	fmt.Println("  e2txt-go.exe <文件.fne>              拖拽：列出命令表")
-	fmt.Println("  e2txt-go.exe -mode <info|view|source|json|build> -src <文件.e> [-dst <输出>] [-fne <库>]")
-	fmt.Println("  -no-builtin - 禁用内置命令配对表（默认已内置 2911 条命令，零外部文件）")
+	fmt.Println("  e2txt-go.exe                            双击：交互菜单（不闪退）")
+	fmt.Println("  e2txt-go.exe <文件.e>                   拖拽：同时生成 .e.txt 与 .e.dir/ 目录源码包")
+	fmt.Println("  e2txt-go.exe <目录.e.dir>               拖拽：目录打包为 .e")
+	fmt.Println("  e2txt-go.exe <文件.e.txt>               拖拽：打包为 .rebuilt.e")
+	fmt.Println("  【双模式互相转义】")
+	fmt.Println("  -mode dir       -src 工程.e       [-dst 目录]      .e → 目录源码包（子程序拆分 + 资源base64）")
+	fmt.Println("  -mode dirbuild  -src 目录.e.dir   [-dst 文件.e]    目录源码包 → .e（字节级无损）")
+	fmt.Println("  -mode dir2txt   -src 目录.e.dir   [-dst 文件.txt]  目录 → 单文件 txt")
+	fmt.Println("  -mode txt2dir   -src 文件.e.txt   [-dst 目录]      单文件 txt + 原始 .e → 目录")
+	fmt.Println("  【其它】")
+	fmt.Println("  -mode info|view|source|json|build -src 工程.e [-dst 输出]")
+	fmt.Println("  -no-builtin - 禁用内置命令配对表（默认已内置 2375 条命令，零外部文件）")
 	fmt.Println("  -fne-list  - 列出支持库命令表")
 }
 
