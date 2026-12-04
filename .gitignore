@@ -2,9 +2,11 @@
 /e2txt-go.exe
 /e2txt-go-fixed.exe
 *.exe
-!bin/*.exe
 
 # 解包/工具残留
 /unpacked/
 /upx_tool/
 *.zip
+
+# 不发布编译产物（二进制走 Release）
+/bin/

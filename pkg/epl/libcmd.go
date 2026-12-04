@@ -336,6 +336,26 @@ func lookupLibCommand(lib *LibraryRef, methodID int32) string {
 }
 
 // libCommandTable 汇总某个支持库的全部命令（已注册的 fne/内置表优先，静态表兜底）。
+// uniqueLibCommandName 返回命令的可读名；同名对应多个命令号时返回空串，
+// 调用方应退化为「库名.命令#N」数字写法（名字反查会落到别的命令上）。
+func uniqueLibCommandName(lib *LibraryRef, methodID int32) string {
+	tbl := libCommandTable(lib)
+	name := tbl[methodID]
+	if name == "" {
+		return ""
+	}
+	seen := 0
+	for _, v := range tbl {
+		if v == name {
+			seen++
+			if seen > 1 {
+				return ""
+			}
+		}
+	}
+	return name
+}
+
 func libCommandTable(lib *LibraryRef) map[int32]string {
 	out := map[int32]string{}
 	if lib == nil {

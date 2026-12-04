@@ -24,7 +24,18 @@ func buildTextEnv(f *EFile) *TextEnv {
 		if l.FileName != "" {
 			env.LibIndex[l.FileName] = int32(i)
 		}
+		// 名称 → 命令号：同名对应多个命令号时取最小号（结果稳定，不受 map 遍历顺序影响）。
+		// 这类歧义名在渲染端会退化为「库名.命令#N」，不会用于反查。
+		best := map[string]int32{}
 		for mid, name := range libCommandTable(l) {
+			if name == "" {
+				continue
+			}
+			if prev, ok := best[name]; !ok || mid < prev {
+				best[name] = mid
+			}
+		}
+		for name, mid := range best {
 			key := l.FileName + "." + name
 			if _, ok := env.LibCmds[key]; !ok {
 				env.LibCmds[key] = [2]int32{int32(i), mid}

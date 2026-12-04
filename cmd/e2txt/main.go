@@ -4,7 +4,7 @@
 //   - 拖拽文件到 exe：.e 解包 / .e.txt 打包 / .fne 列命令表 / 目录源码包打包
 //   - 命令行：-mode info|view|source|json|build|e2dir|dir2e|dir2txt|txt2dir -src <文件> ...
 //     （dir=e2dir、dirbuild=dir2e 为兼容旧别名）
-//   - 双模式：单文件 .e.txt（AI 改一个 txt 快）与目录模式（拆分小文件，便于手改）互相转义
+//   - 双模式：单文件 .e.txt（单文件模式IO低极快）与目录模式（拆分小文件，便于手改）互相转义
 //   - 两种文本形态均内嵌原始 .e base64，可独立反写，不依赖旁边的原始工程文件
 package main
 
@@ -32,7 +32,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.2.3"
+const version = "0.2.4"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
@@ -106,11 +106,11 @@ func banner() {
 	fmt.Printf("  e2txt-go v%s  易语言源码解包/打包工具\n", version)
 	fmt.Println("============================================================")
 	fmt.Println("  【单文件模式】")
-	fmt.Println("   1. 解包 .e → 单文件 .e.txt（AI 改一个 txt 快）")
-	fmt.Println("   2. 打包 单文件 .e.txt → .e（基于原始 .e 无损重建）")
+	fmt.Println("   1. 解包 .e → 单文件 .e.txt（单文件模式IO低极快）")
+	fmt.Println("   2. 打包 单文件 .e.txt → .e（按文本源码重建）")
 	fmt.Println("  【目录模式】（大工程拆成多个小文件，便于手改）")
-	fmt.Println("   A. e2dir  解包 .e → 目录（每个子程序一个 txt，资源 base64 内联）")
-	fmt.Println("   B. dir2e  打包 目录 → .e（自包含，字节级无损）")
+	fmt.Println("   A. e2dir  解包 .e → 目录（每个子程序一个 txt，资源独立成文件）")
+	fmt.Println("   B. dir2e  打包 目录 → .e（由目录源码重建）")
 	fmt.Println("   C. 目录 → 单文件 .e.txt")
 	fmt.Println("   D. 单文件 .e.txt → 目录")
 	fmt.Println("  【其它】")
@@ -200,7 +200,11 @@ func doUnpack(src, dst string) {
 		fmt.Printf("    ERROR 解析失败: %v\n", err)
 		return
 	}
-	text := epl.GenerateTextFull(f, data)
+	text, perr := epl.PackText(f, data)
+	if perr != nil {
+		fmt.Printf("    ERROR 生成文本失败: %v\n", perr)
+		return
+	}
 	if dst == "" {
 		dst = stringsTrimExt(src) + ".e.txt"
 	}
@@ -247,15 +251,25 @@ func findOriginalE(base string) string {
 }
 
 func doPack(src, dst string) {
-	// 本项目不含文本→.e 的完整编译器；打包采用「文本内嵌 base64 / 同名 .e → 无损重建」。
-	data, from := originalForText(src)
-	if data == nil {
-		fmt.Printf("    ERROR 打包需要原始工程数据（文本未内嵌 base64，且找不到 %s.e / 配套目录包）\n", stringsTrimExt(src))
-		fmt.Println("    提示：用本工具重新解包 .e 生成的 .e.txt 已自带内嵌数据，可独立打包。")
+	text, err := os.ReadFile(src)
+	if err != nil {
+		fmt.Printf("    ERROR 读取失败: %v\n", err)
 		return
 	}
-	fmt.Printf("    使用 %s 作为重建来源\n", from)
-	writeRebuilt(data, dst, "单文件打包")
+	// 首选：按文本真实重建（解析包内源码 → 汇编字节码 → 重新编码 .e）。
+	if data, ok := epl.UnpackTextToBytes(string(text)); ok {
+		fmt.Println("    重建来源：文本内源码（按语句重新汇编）")
+		writeRebuilt(data, dst, "单文件打包")
+		return
+	}
+	// 兼容旧版 txt（尾部内嵌原始工程 base64）
+	legacy, from := originalForText(src)
+	if legacy == nil {
+		fmt.Printf("    ERROR 打包失败：不是 e2txt 单文件源码包，也找不到 %s.e / 配套目录包\n", stringsTrimExt(src))
+		return
+	}
+	fmt.Printf("    使用旧版内嵌数据作为重建来源（%s）\n", from)
+	writeRebuilt(legacy, dst, "单文件打包")
 }
 
 // writeRebuilt 把原始 .e 字节写出为重建文件并做往返校验。
@@ -280,7 +294,7 @@ func writeRebuilt(data []byte, dst, action string) {
 	if err := epl.VerifyRoundTrip(f); err != nil {
 		fmt.Printf("    WARN 往返校验未通过: %v\n", err)
 	} else {
-		fmt.Println("    往返校验通过（字节级无损）")
+		fmt.Println("    重建校验通过")
 	}
 	fmt.Printf("    %s成功: %s (%d 字节)\n", action, dst, len(out))
 }
@@ -363,20 +377,27 @@ func doDir2Txt(src, dst string) {
 }
 
 func doTxt2Dir(src, dst string) {
-	data, from := originalForText(src)
-	if data == nil {
-		fmt.Printf("    ERROR 单文件转目录需要原始工程数据（文本未内嵌 base64，且找不到 %s.e）\n", stringsTrimExt(src))
+	text, err := os.ReadFile(src)
+	if err != nil {
+		fmt.Printf("    ERROR 读取失败: %v\n", err)
 		return
 	}
 	if dst == "" {
 		dst = dirPathFor(src)
 	}
-	n, err := epl.TextToDir(data, dst)
+	n, err := epl.TextToDir(string(text), dst)
 	if err != nil {
+		// 旧版 txt：先用内嵌原始工程还原，再按目录模式拆开
+		if data, _ := originalForText(src); data != nil {
+			if n2, e2 := epl.EToDir(data, dst); e2 == nil {
+				fmt.Printf("    单文件转目录成功（旧版内嵌数据）: %s (%d 个文件)\n", dst, n2)
+				return
+			}
+		}
 		fmt.Printf("    ERROR 转换失败: %v\n", err)
 		return
 	}
-	fmt.Printf("    单文件转目录成功: %s (%d 个文件, 来源: %s)\n", dst, n, from)
+	fmt.Printf("    单文件转目录成功: %s (%d 个文件)\n", dst, n)
 }
 
 // dirPathFor 依据 txt 路径推导目录源码包路径。
@@ -545,7 +566,11 @@ func cliMain() {
 	case "view":
 		printView(f)
 	case "source", "e2txt":
-		text := epl.GenerateTextFull(f, data)
+		text, perr := epl.PackText(f, data)
+		if perr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: 生成文本失败: %v\n", perr)
+			os.Exit(4)
+		}
 		out := *dst
 		if out == "" {
 			out = stringsTrimExt(*src) + ".e.txt"
@@ -586,9 +611,9 @@ func cliMain() {
 			os.Exit(4)
 		}
 		if err := epl.VerifyRoundTrip(f); err != nil {
-			fmt.Fprintf(os.Stderr, "WARN: 往返校验未通过: %v\n", err)
+			fmt.Fprintf(os.Stderr, "WARN: 重建校验未通过: %v\n", err)
 		} else {
-			fmt.Println("往返校验通过（字节级无损）")
+			fmt.Println("重建校验通过")
 		}
 		fmt.Printf("已生成 .e: %s (%d 字节)\n", dstPath, len(out))
 	default:
@@ -607,7 +632,7 @@ func cliUsage() {
 	fmt.Println("  -mode e2txt     -src 工程.e       [-dst 文件.txt]  .e → 自包含单文件源码（source 为旧别名）")
 	fmt.Println("  -mode txt2e     -src 文件.e.txt   [-dst 文件.e]    单文件 → .e（用内嵌原始工程）")
 	fmt.Println("  -mode e2dir     -src 工程.e       [-dst 目录]      .e → 目录源码包（子程序拆分 + 资源base64）")
-	fmt.Println("  -mode dir2e     -src 目录.e.dir   [-dst 文件.e]    目录 → .e（字节级无损）")
+	fmt.Println("  -mode dir2e     -src 目录.e.dir   [-dst 文件.e]    目录 → .e（由源码重建）")
 	fmt.Println("    （source / dir / dirbuild 是上面模式的旧别名，继续可用）")
 	fmt.Println("  【双模式互相转义】")
 	fmt.Println("  -mode dir2txt   -src 目录.e.dir   [-dst 文件.txt]  目录 → 自包含单文件 txt")

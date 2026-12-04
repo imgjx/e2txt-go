@@ -260,7 +260,7 @@ func (nm *NameMap) libCommandName(libID, methodID int32) string {
 		} else if prefix == "" {
 			prefix = fmt.Sprintf("库%d", libID)
 		}
-		if real := lookupLibCommand(lib, methodID); real != "" {
+		if real := uniqueLibCommandName(lib, methodID); real != "" {
 			return prefix + "." + real
 		}
 		return fmt.Sprintf("%s.命令#%d", prefix, methodID)

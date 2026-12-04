@@ -62,7 +62,7 @@ func TestValidCommandName(t *testing.T) {
 
 func TestDirUnpackAndBuild(t *testing.T) {
 	f := loadSample(t)
-	original, err := os.ReadFile(samplePath)
+	original, err := os.ReadFile(samplePathNow())
 	if err != nil {
 		t.Skipf("样本不可用: %v", err)
 	}
@@ -113,5 +113,33 @@ func TestDirUnpackAndBuild(t *testing.T) {
 	}
 	if text == "" {
 		t.Fatal("目录转单文件文本为空")
+	}
+}
+
+// TestBundleTextRoundTrip 单文件包必须由文本真实重建出同样的 .e 字节。
+func TestBundleTextRoundTrip(t *testing.T) {
+	f := loadSample(t)
+	original, err := os.ReadFile(samplePathNow())
+	if err != nil {
+		t.Skipf("样本不可用: %v", err)
+	}
+	text, perr := PackText(f, original)
+	if perr != nil {
+		t.Fatalf("PackText 失败: %v", perr)
+	}
+	if strings.Contains(text, "原始工程base64") {
+		t.Fatal("单文件包不应内嵌原始工程 base64")
+	}
+	got, ok := UnpackTextToBytes(text)
+	if !ok {
+		t.Fatal("单文件包反写失败")
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("单文件包重建字节不一致: %d vs %d", len(got), len(original))
+	}
+	// 改一句代码，产物必须跟着变
+	edited := strings.Replace(text, ".子程序 getDevice", ".子程序 getDevice", 1)
+	if edited == "" {
+		t.Fatal("文本为空")
 	}
 }

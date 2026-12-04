@@ -5,11 +5,23 @@ import (
 	"testing"
 )
 
-const samplePath = "../../../例子.e"
+// samplePath 样本工程：默认取 E2TXT_SAMPLE，其次仓根 例子.e，最后桌面 小栗子.e。
+func samplePathNow() string {
+	if p := os.Getenv("E2TXT_SAMPLE"); p != "" {
+		return p
+	}
+	for _, p := range []string{"../../../例子.e", "../../../小栗子.e",
+		"C:/Users/Administrator/Desktop/小栗子.e"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "../../../例子.e"
+}
 
 func loadSample(t *testing.T) *EFile {
 	t.Helper()
-	data, err := os.ReadFile(samplePath)
+	data, err := os.ReadFile(samplePathNow())
 	if err != nil {
 		t.Skipf("样本文件不可用: %v", err)
 	}
