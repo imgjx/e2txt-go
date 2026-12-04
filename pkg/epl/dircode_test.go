@@ -74,8 +74,11 @@ func TestDirUnpackAndBuild(t *testing.T) {
 	if n < 2 {
 		t.Fatalf("目录文件过少: %d", n)
 	}
-	if _, err := os.Stat(filepath.Join(dir, dirSourceB64)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, dirSourceE)); err != nil {
 		t.Fatalf("缺少自包含原始工程: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, dirSourceB64Legacy)); err == nil {
+		t.Fatal("目录模式不应再写出 base64 原始工程")
 	}
 	files, err := ListTextFiles(dir)
 	if err != nil || len(files) == 0 {

@@ -55,7 +55,7 @@ func ExtractOriginalFromText(text string) ([]byte, bool) {
 	if i < 0 || j < 0 || j <= i {
 		return nil, false
 	}
-	body := text[i+len(embedBegin):j]
+	body := text[i+len(embedBegin) : j]
 	var b strings.Builder
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(line)

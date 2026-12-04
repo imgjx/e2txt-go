@@ -32,7 +32,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.2.3"
+const version = "0.2.4"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
@@ -239,7 +239,9 @@ func findOriginalE(base string) string {
 		orig = orig[:len(orig)-len(".txt")]
 	}
 	for _, cand := range []string{orig + ".e", orig + ".ec"} {
-		if _, err := os.Stat(cand); err == nil { return cand }
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
 	}
 	return ""
 }
@@ -488,23 +490,38 @@ func cliMain() {
 	// 文本/目录模式：不走单文件 Load 流程。
 	switch *mode {
 	case "txt2e":
-		if *src == "" { cliUsage(); os.Exit(1) }
+		if *src == "" {
+			cliUsage()
+			os.Exit(1)
+		}
 		doPack(*src, *dst)
 		return
 	case "dir", "e2dir":
-		if *src == "" { cliUsage(); os.Exit(1) }
+		if *src == "" {
+			cliUsage()
+			os.Exit(1)
+		}
 		doUnpackDir(*src, *dst)
 		return
 	case "dirbuild", "dir2e":
-		if *src == "" { cliUsage(); os.Exit(1) }
+		if *src == "" {
+			cliUsage()
+			os.Exit(1)
+		}
 		doPackDir(*src, *dst)
 		return
 	case "dir2txt":
-		if *src == "" { cliUsage(); os.Exit(1) }
+		if *src == "" {
+			cliUsage()
+			os.Exit(1)
+		}
 		doDir2Txt(*src, *dst)
 		return
 	case "txt2dir":
-		if *src == "" { cliUsage(); os.Exit(1) }
+		if *src == "" {
+			cliUsage()
+			os.Exit(1)
+		}
 		doTxt2Dir(*src, *dst)
 		return
 	}
