@@ -216,6 +216,29 @@ func (r *Reader) ReadBlocksWithIDAndOffset(readFunc func(er *Reader, id int32)) 
 	_ = r.Seek(endPos)
 }
 
+// ReadBlocksWithIDAndOffsetBody 与 ReadBlocksWithIDAndOffset 布局相同，
+// 但把每个元素的完整载荷（length 之后的 length 字节）作为 body 传给回调，
+// 便于原样重编码。
+func (r *Reader) ReadBlocksWithIDAndOffsetBody(readFunc func(er *Reader, id int32, body []byte)) {
+	count := int(r.ReadInt32())
+	size := int(r.ReadInt32())
+	endPos := r.Pos + size
+	ids := r.ReadInt32sFixed(count)
+	offsets := r.ReadInt32sFixed(count)
+	start := r.Pos
+	for i := 0; i < count; i++ {
+		_ = r.Seek(start + int(offsets[i]))
+		length := int(r.ReadInt32())
+		bodyStart := r.Pos
+		var body []byte
+		if length >= 0 && bodyStart+length <= len(r.Data) {
+			body = r.Data[bodyStart : bodyStart+length]
+		}
+		readFunc(r, ids[i], body)
+	}
+	_ = r.Seek(endPos)
+}
+
 // ReadBlocksWithIDAndMemoryAddress 对应 ReadBlocksWithIdAndMemoryAddress:
 //   int32 headerSize; count = headerSize/8; int32[count] ids; int32[count] addresses;
 //   for each: readFunc(reader, id, address) —— 数据连续存放，无需 seek。

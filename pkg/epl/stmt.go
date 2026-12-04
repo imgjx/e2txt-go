@@ -12,10 +12,17 @@ type (
 		Expr    Expr   // nil 表示空调用占位
 		Comment string
 		Mask    bool
+		// Expr==nil 时占位调用的原始库号/方法号/标志位（少数语句需要原样保留）
+		EmptyLib   int32
+		EmptyMid   int32
+		EmptyFlags int16
 	}
 	UnexaminedStmt struct {
-		Code string
-		Mask bool
+		Code      string
+		Mask      bool
+		MethodID  int32
+		LibraryID int32
+		Flags     int16
 	}
 	IfStmt struct {
 		Condition Expr
@@ -39,6 +46,8 @@ type (
 	CaseInfo struct {
 		Condition Expr
 		Block     []Stmt
+		Comment   string
+		Flags     int16 // 分支调用的额外标志位（原样保留）
 	}
 	SwitchStmt struct {
 		Cases        []*CaseInfo
@@ -108,9 +117,11 @@ func parseStatementBlock(r *Reader, dec Decoder) ([]Stmt, error) {
 		switch t {
 		case 0x6A: // 常规 Call
 			if unexamined != "" {
-				block = append(block, &UnexaminedStmt{Code: unexamined, Mask: mask})
+				block = append(block, &UnexaminedStmt{Code: unexamined, Mask: mask,
+					MethodID: exp.MethodID, LibraryID: exp.LibraryID, Flags: exp.ExtraFlags})
 			} else if exp.LibraryID == -1 {
-				block = append(block, &ExprStmt{Expr: nil, Comment: comment})
+				block = append(block, &ExprStmt{Expr: nil, Comment: comment,
+					EmptyLib: exp.LibraryID, EmptyMid: exp.MethodID, EmptyFlags: exp.ExtraFlags})
 			} else {
 				block = append(block, &ExprStmt{Expr: exp, Comment: comment, Mask: mask})
 			}
@@ -170,12 +181,19 @@ func parseSwitch(r *Reader, dec Decoder) (*SwitchStmt, error) {
 	if r.ReadByte() != 0x6E { return nil, fmt.Errorf("Switch 首字节非 0x6E") }
 	s := &SwitchStmt{}
 	for {
-		caseExp, _, _, _, err := parseCallWithoutType(r, dec)
+		caseExp, _, caseComment, caseMask, err := parseCallWithoutType(r, dec)
 		if err != nil { return nil, err }
 		caseBlock, err := parseStatementBlock(r, dec)
 		if err != nil { return nil, err }
 		if r.ReadByte() != 0x53 { return nil, fmt.Errorf("Switch Case 缺少 0x53") }
-		s.Cases = append(s.Cases, &CaseInfo{Condition: firstParam(caseExp), Block: caseBlock})
+		ci := &CaseInfo{Condition: firstParam(caseExp), Block: caseBlock, Comment: caseComment}
+		if caseExp != nil {
+			ci.Flags = caseExp.ExtraFlags
+			if caseMask {
+				ci.Flags |= 0x20
+			}
+		}
+		s.Cases = append(s.Cases, ci)
 		t := r.ReadByte()
 		if t != 0x6E {
 			if t != 0x6F { return nil, fmt.Errorf("Switch 期望 0x6E/0x6F, 得 0x%02X", t) }

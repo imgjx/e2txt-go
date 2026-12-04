@@ -332,26 +332,50 @@ func init() {
 
 // lookupLibCommand 按支持库内部名/中文名查命令名。找不到返回空串。
 func lookupLibCommand(lib *LibraryRef, methodID int32) string {
-	if lib == nil { return "" }
-	// 优先查用户通过 -fne 加载的命令表（可覆盖任意库，含第三方库）。
-	if real := lookupFneCommand(lib, methodID); real != "" { return real }
-	var tbl map[int32]string
-	// 先按内部文件名（去扩展名）匹配
-	key := strings.ToLower(strings.TrimSuffix(lib.FileName, ".fnr"))
-	key = strings.TrimSuffix(key, ".fne")
-	if t, ok := libCmdTables[key]; ok { tbl = t }
-	// 再按中文名匹配
-	if tbl == nil {
-		switch lib.Name {
-		case "系统核心支持库": tbl = libCmdTables["krnln"]
-		case "多线程支持库": tbl = libCmdTables["EThread"]
-		case "特殊功能支持库": tbl = libCmdTables["spec"]
-		case "数据操作支持库": tbl = libCmdTables["dp1"]
-		case "互联网支持库": tbl = libCmdTables["internet"]
-		case "操作系统界面功能支持库": tbl = libCmdTables["shell"]
-		case "应用接口支持库": tbl = libCmdTables["eAPI"]
+	return libCommandTable(lib)[methodID]
+}
+
+// libCommandTable 汇总某个支持库的全部命令（已注册的 fne/内置表优先，静态表兜底）。
+func libCommandTable(lib *LibraryRef) map[int32]string {
+	out := map[int32]string{}
+	if lib == nil {
+		return out
+	}
+	if fl := findRegisteredLib(lib); fl != nil {
+		for k, v := range fl.Commands {
+			if validCommandName(v) {
+				out[k] = v
+			}
 		}
 	}
-	if tbl == nil { return "" }
-	return tbl[methodID]
+	key := strings.ToLower(strings.TrimSuffix(lib.FileName, ".fnr"))
+	key = strings.TrimSuffix(key, ".fne")
+	var tbl map[int32]string
+	if t, ok := libCmdTables[key]; ok {
+		tbl = t
+	}
+	if tbl == nil {
+		switch lib.Name {
+		case "系统核心支持库":
+			tbl = libCmdTables["krnln"]
+		case "多线程支持库":
+			tbl = libCmdTables["EThread"]
+		case "特殊功能支持库":
+			tbl = libCmdTables["spec"]
+		case "数据操作支持库":
+			tbl = libCmdTables["dp1"]
+		case "互联网支持库":
+			tbl = libCmdTables["internet"]
+		case "操作系统界面功能支持库":
+			tbl = libCmdTables["shell"]
+		case "应用接口支持库":
+			tbl = libCmdTables["eAPI"]
+		}
+	}
+	for k, v := range tbl {
+		if _, ok := out[k]; !ok && validCommandName(v) {
+			out[k] = v
+		}
+	}
+	return out
 }

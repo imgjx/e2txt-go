@@ -22,7 +22,12 @@ type (
 	Variable        struct{ ID int32 }
 	AccessMember    struct{ Target Expr; LibraryID, StructID, MemberID int32; IsLib bool }
 	AccessArray     struct{ Target, Index Expr }
-	Call            struct {
+	// ParenExpr 仅在「文本 → AST」阶段存在，用于标记源码里的显式括号，
+	// 避免多元运算符折叠把 (a-b)-c 误并成 a-b-c；解析结束后由 unwrapParens 消除。
+	ParenExpr struct{ Inner Expr }
+	// NaVRef 对应字节码里的 `0x38 <idNaV> 0x3A <expr>` 包装（易语言运行时的「本对象」前缀）。
+	NaVRef struct{ Inner Expr }
+	Call      struct {
 		LibraryID, MethodID int32
 		Target              Expr
 		Params              []Expr
@@ -30,6 +35,7 @@ type (
 		Comment             string
 		Mask                bool
 		InvokeSpecial       bool
+		ExtraFlags          int16 // 除 0x10/0x20 外的其余标志位，原样保留
 	}
 )
 
@@ -47,6 +53,8 @@ func (*ArrayLit) isExpr()        {}
 func (*Variable) isExpr()        {}
 func (*AccessMember) isExpr()    {}
 func (*AccessArray) isExpr()     {}
+func (*ParenExpr) isExpr()       {}
+func (*NaVRef) isExpr()          {}
 func (*Call) isExpr()            {}
 
 const idNaV int32 = 0x0500FFFE
@@ -105,7 +113,11 @@ func parseExpression(r *Reader, dec Decoder, parseMember bool) (Expr, error) {
 			v := r.ReadInt32()
 			if v == idNaV {
 				r.ReadByte() // 0x3A
-				return parseExpression(r, dec, true)
+				inner, err := parseExpression(r, dec, true)
+				if err != nil {
+					return nil, err
+				}
+				return &NaVRef{Inner: inner}, nil
 			}
 			result = &Variable{ID: v}
 			parseMember = true
@@ -171,7 +183,7 @@ func parseCallWithoutType(r *Reader, dec Decoder) (*Call, string, string, bool, 
 	exp := &Call{
 		LibraryID: int32(libraryID), MethodID: methodID,
 		Unexamined: unexamined, Comment: comment,
-		Mask: mask, InvokeSpecial: invoke,
+		Mask: mask, InvokeSpecial: invoke, ExtraFlags: flag &^ (0x10 | 0x20),
 	}
 	if r.Pos < len(r.Data) {
 		b := r.ReadByte()

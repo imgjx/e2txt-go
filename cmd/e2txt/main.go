@@ -32,7 +32,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.2.4"
+const version = "0.2.3"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
@@ -319,33 +319,30 @@ func doUnpackDir(src, dst string) {
 func doPackDir(src, dst string) {
 	f, data, err := epl.DirLoad(src)
 	if err != nil {
-		fmt.Printf("    ERROR 目录打包失败: %v\n", err)
+		fmt.Printf("    ERROR 目录重建失败: %v\n", err)
 		return
 	}
 	if dst == "" {
-		base := strings.TrimSuffix(src, filepath.Ext(src)) // 去掉 .dir
+		base := strings.TrimSuffix(src, filepath.Ext(src))
 		if strings.HasSuffix(strings.ToLower(base), ".e") {
 			dst = base + ".rebuilt.e"
 		} else {
 			dst = base + ".e"
 		}
 	}
-	out, err := epl.Save(f)
-	if err != nil {
-		fmt.Printf("    ERROR 重建失败: %v\n", err)
-		return
-	}
-	if err := os.WriteFile(dst, out, 0644); err != nil {
+	if err := os.WriteFile(dst, data, 0644); err != nil {
 		fmt.Printf("    ERROR 写入失败: %v\n", err)
 		return
 	}
-	if err := epl.VerifyRoundTrip(f); err != nil {
-		fmt.Printf("    WARN 往返校验未通过: %v\n", err)
-	} else {
-		fmt.Println("    往返校验通过（字节级无损）")
+	// 重建结果必须能被重新解析
+	g, err := epl.Load(data)
+	if err != nil {
+		fmt.Printf("    WARN 重建结果无法解析: %v\n", err)
+	} else if g.Code != nil {
+		fmt.Printf("    重建校验通过：子程序 %d 个\n", len(g.Code.Methods))
 	}
-	fmt.Printf("    目录打包成功: %s (%d 字节)\n", dst, len(out))
-	_ = data
+	fmt.Printf("    目录重建成功: %s (%d 字节)\n", dst, len(data))
+	_ = f
 }
 
 func doDir2Txt(src, dst string) {

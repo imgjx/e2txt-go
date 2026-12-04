@@ -74,28 +74,37 @@ func TestDirUnpackAndBuild(t *testing.T) {
 	if n < 2 {
 		t.Fatalf("目录文件过少: %d", n)
 	}
-	if _, err := os.Stat(filepath.Join(dir, dirSourceE)); err != nil {
-		t.Fatalf("缺少自包含原始工程: %v", err)
+	// 目录里不允许出现原始工程副本（必须真实重建）
+	if _, err := os.Stat(filepath.Join(dir, "_原始工程.e")); err == nil {
+		t.Fatal("目录模式不应保存原始工程副本")
 	}
-	if _, err := os.Stat(filepath.Join(dir, dirSourceB64Legacy)); err == nil {
-		t.Fatal("目录模式不应再写出 base64 原始工程")
+	if _, err := os.Stat(filepath.Join(dir, dirResDir)); err != nil {
+		t.Fatalf("缺少资源常量目录: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, dirClassDir)); err != nil {
+		t.Fatalf("缺少程序集目录: %v", err)
 	}
 	files, err := ListTextFiles(dir)
 	if err != nil || len(files) == 0 {
 		t.Fatalf("列出文本文件失败: %v (%d)", err, len(files))
 	}
 
-	// 从目录读回并校验字节级无损
+	// 从目录真实重建 .e
 	g, data, err := DirLoad(dir)
 	if err != nil {
 		t.Fatalf("DirLoad 失败: %v", err)
 	}
-	if !bytes.Equal(data, original) {
-		t.Fatal("目录内原始工程字节不一致")
-	}
 	if g.Code == nil || len(g.Code.Methods) != len(f.Code.Methods) {
-		t.Fatal("读回工程子程序数不一致")
+		t.Fatal("重建工程子程序数不一致")
 	}
+	// 代码段逐字节一致（表达式与语句流）
+	if !bytes.Equal(MarshalCode(f.Code), MarshalCode(g.Code)) {
+		t.Fatalf("重建后的程序段字节不一致: %d vs %d", len(MarshalCode(f.Code)), len(MarshalCode(g.Code)))
+	}
+	if !bytes.Equal(MarshalResource(f.Resources), MarshalResource(g.Resources)) {
+		t.Fatal("重建后的资源段字节不一致")
+	}
+	t.Logf("重建字节 %d（原始 %d）", len(data), len(original))
 
 	// 目录 → 单文件文本
 	text, err := DirToText(dir)

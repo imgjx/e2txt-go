@@ -105,21 +105,13 @@ func (a *codeAssembler) writeExpr(e Expr) error {
 			if err := a.writeExpr(it); err != nil { return err }
 		}
 		a.expr.WriteByte(0x20)
-	case *Variable:
-		a.writeVarRefMarker()
-		a.writeExprIn38(x, false)
-		a.expr.WriteByte(0x37)
-	case *AccessMember:
-		a.writeVarRefMarker()
-		a.writeExprIn38(x, false)
-		a.expr.WriteByte(0x37)
-	case *AccessArray:
-		a.writeVarRefMarker()
-		a.writeExprIn38(x, false)
-		a.expr.WriteByte(0x37)
+	case *Variable, *AccessMember, *AccessArray, *NaVRef:
+		return a.writeVarChain(e)
 	case *Call:
 		// 表达式上下文的调用：type 0x21，无注释、无屏蔽
 		return a.writeCall(x, 0x21, false, "")
+	case *ParenExpr:
+		return a.writeExpr(x.Inner)
 	case nil:
 		// 空参数：写参数列表结束符
 		a.expr.WriteByte(0x01)
@@ -145,58 +137,147 @@ func isIn38(e Expr) bool {
 	return false
 }
 
-// writeExprIn38 对应 In0x38Expression.WriteTo(a, need0x1DAnd0x37)。
-func (a *codeAssembler) writeExprIn38(e Expr, needMarker bool) error {
-	if needMarker {
-		a.writeVarRefMarker()
+// writeVarChain 写出「变量/成员/数组」链：
+//   0x1D 0x38 <根ID> (<39> <成员ID> <结构ID> | <3A> <下标>)* 0x37
+// 整条链只在末尾写一个 0x37（不是每段一个）。调用作为链根时不写 0x1D 前缀。
+func (a *codeAssembler) writeVarChain(e Expr) error {
+	root, _ := flattenChain(e)
+	if nav, ok := root.(*NaVRef); ok {
+		// `1D 38 <idNaV> 3A <内部表达式>`：终止符由内部表达式自带（链式表达式以 0x37 结尾，调用自带 0x01）
+		a.variableRef.WriteInt32(a.offset())
+		a.expr.WriteByte(0x1D)
+		a.expr.WriteByte(0x38)
+		a.expr.WriteInt32(idNaVInt)
+		a.expr.WriteByte(0x3A)
+		if err := a.writeExpr(nav.Inner); err != nil {
+			return err
+		}
+		if !isChainLike(nav.Inner) {
+			a.expr.WriteByte(0x37)
+		}
+		return nil
 	}
+	if _, ok := root.(*Call); ok {
+		if err := a.writeChainSegments(e); err != nil {
+			return err
+		}
+		a.expr.WriteByte(0x37)
+		return nil
+	}
+	a.variableRef.WriteInt32(a.offset())
+	a.expr.WriteByte(0x1D)
+	if err := a.writeChainSegments(e); err != nil {
+		return err
+	}
+	a.expr.WriteByte(0x37)
+	return nil
+}
+
+// isChainLike 判断表达式编码后是否已自带 0x37 链终止符。
+func isChainLike(e Expr) bool {
+	switch e.(type) {
+	case *Variable, *AccessMember, *AccessArray:
+		return true
+	}
+	return false
+}
+
+// writeChainRoot 写链的根节点（变量写 0x38+ID，调用写 0x21 调用，其他用 idNaV 占位）。
+func (a *codeAssembler) writeChainRoot(e Expr) error {
 	switch x := e.(type) {
 	case *Variable:
+		a.expr.WriteByte(0x38)
 		a.expr.WriteInt32(x.ID)
-	case *AccessMember:
-		if err := a.writeMemberTarget(x.Target); err != nil { return err }
-		a.expr.WriteByte(0x39)
-		if x.IsLib {
-			a.expr.WriteInt32(x.MemberID + 1)
-			packed := int32((uint32(x.StructID+1) & 0xFFFF) | (uint32(x.LibraryID+1) << 16))
-			a.expr.WriteInt32(packed)
-		} else {
-			a.expr.WriteInt32(x.MemberID)
-			a.expr.WriteInt32(x.StructID)
-		}
-	case *AccessArray:
-		if err := a.writeMemberTarget(x.Target); err != nil { return err }
-		a.expr.WriteByte(0x3A)
-		if n, ok := x.Index.(*NumberLit); ok {
-			// 数组下标整数用 0x3B 紧凑编码（对应读取端的 0x3B）
-			a.expr.WriteByte(0x3B)
-			a.expr.WriteInt32(n.IntVal)
-		} else if isIn38(x.Index) {
-			a.expr.WriteByte(0x38)
-			if err := a.writeExprIn38(x.Index, false); err != nil { return err }
-			a.expr.WriteByte(0x37)
-		} else {
-			if err := a.writeExpr(x.Index); err != nil { return err }
-		}
+		return nil
+	case *AccessMember, *AccessArray:
+		// 链是扁平存储的：由 writeChainSegments 统一处理
+		return a.writeChainSegments(e)
 	case *Call:
 		return a.writeCall(x, 0x21, false, "")
-	default:
-		return fmt.Errorf("表达式 %T 不是 In0x38 类型", e)
+	case *NaVRef:
+		a.expr.WriteByte(0x38)
+		a.expr.WriteInt32(idNaVInt)
+		a.expr.WriteByte(0x3A)
+		return a.writeExpr(x.Inner)
 	}
-	if needMarker {
-		a.expr.WriteByte(0x37)
+	a.expr.WriteByte(0x38)
+	a.expr.WriteInt32(idNaVInt)
+	a.expr.WriteByte(0x3A)
+	if err := a.writeExpr(e); err != nil {
+		return err
 	}
 	return nil
 }
 
-// writeMemberTarget 写成员/数组访问的 Target 部分。
-func (a *codeAssembler) writeMemberTarget(target Expr) error {
-	if isIn38(target) {
-		return a.writeExprIn38(target, false)
+// flattenChain 把成员/数组访问链拆成 (根表达式, 段列表)。
+func flattenChain(e Expr) (Expr, []Expr) {
+	var segs []Expr
+	cur := e
+	for {
+		switch x := cur.(type) {
+		case *AccessMember:
+			segs = append([]Expr{x}, segs...)
+			cur = x.Target
+		case *AccessArray:
+			segs = append([]Expr{x}, segs...)
+			cur = x.Target
+		default:
+			return cur, segs
+		}
 	}
-	a.expr.WriteInt32(idNaVInt)
-	a.expr.WriteByte(0x3A)
-	return a.writeExpr(target)
+}
+
+// writeChainSegments 写整条链（根 + 各段），段之间不加分隔符，由调用方在链尾补一个 0x37。
+func (a *codeAssembler) writeChainSegments(e Expr) error {
+	root, segs := flattenChain(e)
+	if err := a.writeChainRoot(root); err != nil {
+		return err
+	}
+	for _, seg := range segs {
+		switch x := seg.(type) {
+		case *AccessMember:
+			a.expr.WriteByte(0x39)
+			if x.IsLib {
+				a.expr.WriteInt32(x.MemberID + 1)
+				packed := int32((uint32(x.StructID+1) & 0xFFFF) | (uint32(x.LibraryID+1) << 16))
+				a.expr.WriteInt32(packed)
+			} else {
+				a.expr.WriteInt32(x.MemberID)
+				a.expr.WriteInt32(x.StructID)
+			}
+		case *AccessArray:
+			a.expr.WriteByte(0x3A)
+			if err := a.writeIndex(x.Index); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// writeIndex 写下标表达式。
+// 只有以 0x38 开头的「变量链」形态才需要 0x37 收尾；紧凑整数 0x3B 与调用 0x21 自身已完整。
+func (a *codeAssembler) writeIndex(idx Expr) error {
+	switch ix := idx.(type) {
+	case *NumberLit:
+		if ix.IsInt {
+			a.expr.WriteByte(0x3B)
+			a.expr.WriteInt32(ix.IntVal)
+			return nil
+		}
+	case *Variable:
+		a.expr.WriteByte(0x38)
+		a.expr.WriteInt32(ix.ID)
+		a.expr.WriteByte(0x37)
+		return nil
+	case *AccessMember, *AccessArray:
+		if err := a.writeChainSegments(ix); err != nil {
+			return err
+		}
+		a.expr.WriteByte(0x37)
+		return nil
+	}
+	return a.writeExpr(idx)
 }
 
 // writeCall 对应 CallExpression.WriteTo(a, type, mask, comment)。
@@ -210,7 +291,7 @@ func (a *codeAssembler) writeCall(c *Call, typ byte, mask bool, comment string) 
 	a.expr.WriteByte(typ)
 	a.expr.WriteInt32(c.MethodID)
 	a.expr.WriteInt16(int16(c.LibraryID))
-	flags := int16(0)
+	flags := c.ExtraFlags
 	if mask { flags |= 0x20 }
 	if c.InvokeSpecial { flags |= 0x10 }
 	a.expr.WriteInt16(flags)
@@ -224,14 +305,7 @@ func (a *codeAssembler) writeCall(c *Call, typ byte, mask bool, comment string) 
 	if c.Target == nil {
 		a.expr.WriteByte(0x36)
 	} else {
-		a.expr.WriteByte(0x38)
-		if isIn38(c.Target) {
-			if err := a.writeExprIn38(c.Target, false); err != nil { return err }
-		} else {
-			a.expr.WriteInt32(idNaVInt)
-			a.expr.WriteByte(0x3A)
-			if err := a.writeExpr(c.Target); err != nil { return err }
-		}
+		if err := a.writeChainRoot(c.Target); err != nil { return err }
 		a.expr.WriteByte(0x37)
 	}
 	// 参数列表
@@ -256,7 +330,7 @@ func (a *codeAssembler) writeStmt(s Stmt) error {
 	case *ExprStmt:
 		a.lineOffset.WriteInt32(a.offset())
 		if st.Expr == nil {
-			return a.writeCall(&Call{LibraryID: -1, MethodID: 0}, 0x6A, st.Mask, st.Comment)
+			return a.writeCall(&Call{LibraryID: st.EmptyLib, MethodID: st.EmptyMid, ExtraFlags: st.EmptyFlags}, 0x6A, st.Mask, st.Comment)
 		}
 		if c, ok := st.Expr.(*Call); ok {
 			return a.writeCall(c, 0x6A, st.Mask, st.Comment)
@@ -266,14 +340,17 @@ func (a *codeAssembler) writeStmt(s Stmt) error {
 	case *UnexaminedStmt:
 		a.lineOffset.WriteInt32(a.offset())
 		a.expr.WriteByte(0x6A)
-		a.expr.WriteInt32(0)
-		a.expr.WriteInt16(-1)
-		if st.Mask { a.expr.WriteInt16(0) } else { a.expr.WriteInt16(0x40) }
+		a.expr.WriteInt32(st.MethodID)
+		a.expr.WriteInt16(int16(st.LibraryID))
+		flags := st.Flags
+		if st.Mask { flags &^= 0x40 } else { flags |= 0x40 }
+		a.expr.WriteInt16(flags)
 		writeBStr(a.expr, st.Code)
 		a.expr.WriteInt32(0)
 		a.expr.WriteByte(0x36)
 		a.expr.WriteByte(0x01)
 	case *IfStmt:
+		a.lineOffset.WriteInt32(a.offset())
 		b := a.newBlock(2)
 		cond := &Call{LibraryID: 0, MethodID: 1, Params: []Expr{st.Condition}}
 		if err := a.writeCall(cond, 0x6C, false, st.Comment); err != nil { return err }
@@ -282,6 +359,7 @@ func (a *codeAssembler) writeStmt(s Stmt) error {
 		b.close()
 		a.expr.WriteByte(0x73)
 	case *IfElseStmt:
+		a.lineOffset.WriteInt32(a.offset())
 		b := a.newBlock(1)
 		cond := &Call{LibraryID: 0, MethodID: 0, Params: []Expr{st.Condition}}
 		if err := a.writeCall(cond, 0x6B, false, st.Comment); err != nil { return err }
@@ -292,6 +370,7 @@ func (a *codeAssembler) writeStmt(s Stmt) error {
 		b.close()
 		a.expr.WriteByte(0x72)
 	case *LoopStmt:
+		a.lineOffset.WriteInt32(a.offset())
 		b := a.newBlock(3)
 		mid, endMethod := a.loopHeaderIDs(st)
 		head := &Call{LibraryID: 0, MethodID: mid, Params: a.loopParams(st)}
@@ -299,14 +378,16 @@ func (a *codeAssembler) writeStmt(s Stmt) error {
 		if err := a.writeStmtBlock(st.Block); err != nil { return err }
 		a.expr.WriteByte(0x55)
 		b.close()
+		a.lineOffset.WriteInt32(a.offset())
 		end := &Call{LibraryID: 0, MethodID: endMethod, Params: a.loopEndParams(st)}
 		if err := a.writeCall(end, 0x71, false, st.CommentOnEnd); err != nil { return err }
 	case *SwitchStmt:
 		b := a.newBlock(4)
 		a.expr.WriteByte(0x6D)
 		for _, c := range st.Cases {
-			caseCall := &Call{LibraryID: 0, MethodID: 2, Params: []Expr{c.Condition}}
-			if err := a.writeCall(caseCall, 0x6E, false, ""); err != nil { return err }
+			a.lineOffset.WriteInt32(a.offset())
+			caseCall := &Call{LibraryID: 0, MethodID: 2, Params: []Expr{c.Condition}, ExtraFlags: c.Flags &^ 0x20}
+			if err := a.writeCall(caseCall, 0x6E, c.Flags&0x20 != 0, c.Comment); err != nil { return err }
 			if err := a.writeStmtBlock(c.Block); err != nil { return err }
 			a.expr.WriteByte(0x53)
 		}

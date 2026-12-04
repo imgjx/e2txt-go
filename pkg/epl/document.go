@@ -37,7 +37,7 @@ func Load(data []byte) (*EFile, error) {
 			return nil, err
 		}
 		raw.Index = int32(len(f.Sections) + 1)
-		sec := &Section{Name: raw.Name, Key: raw.Key, Raw: raw.Data, Extra: raw}
+		sec := &Section{Name: raw.Name, Key: raw.Key, IsOptional: raw.IsOptional, Raw: raw.Data, Extra: raw}
 		switch raw.Key {
 		case SecSystemInfo:
 			si, e := parseSystemInfo(raw.Data)
@@ -109,12 +109,15 @@ func parseSystemInfo(data []byte) (*SystemInfo, error) {
 	r := NewReader(data)
 	s := &SystemInfo{}
 	s.ESystemVersion = Version{r.ReadInt16(), r.ReadInt16()}
-	r.ReadInt32()
+	s.Unknown1 = r.ReadInt32()
 	s.Language = r.ReadInt32()
 	s.EProjectFormatVer = Version{r.ReadInt16(), r.ReadInt16()}
 	s.FileType = r.ReadInt32()
-	r.ReadInt32()
+	s.Unknown2 = r.ReadInt32()
 	s.ProjectType = r.ReadInt32()
+	if r.Pos < len(data) {
+		s.Tail = data[r.Pos:]
+	}
 	return s, nil
 }
 
@@ -142,7 +145,7 @@ func parseCodeSection(data []byte, dec Decoder, cryptEC bool) (*CodeSection, err
 	}
 	applyCompat(cs.Libraries, minCmds, minTypes, minConsts)
 	if cs.Flag&1 != 0 {
-		r.ReadBytes(16)
+		cs.FlagExtra = r.ReadBytes(16)
 	}
 	cs.IconData = r.ReadBytesWithLengthPrefix()
 	cs.DebugParams = r.ReadStringWithLengthPrefix(dec)
@@ -160,6 +163,9 @@ func parseCodeSection(data []byte, dec Decoder, cryptEC bool) (*CodeSection, err
 		cs.Structs = readStructs(r, dec)
 		cs.DllDeclares = readDllDeclares(r, dec)
 	}
+	if r.Pos < len(data) {
+		cs.Tail = data[r.Pos:]
+	}
 	return cs, nil
 }
 
@@ -169,7 +175,7 @@ func readLibraries(r *Reader, dec Decoder) []*LibraryRef {
 	for _, s := range strs {
 		parts := splitAll(s, '\r')
 		if len(parts) < 5 { continue }
-		lib := &LibraryRef{FileName: parts[0], GuidString: parts[1], Name: parts[4]}
+		lib := &LibraryRef{FileName: parts[0], GuidString: parts[1], Name: parts[4], Raw: s}
 		lib.VersionMajor = atoi(parts[2])
 		lib.VersionMinor = atoi(parts[3])
 		out = append(out, lib)
@@ -230,7 +236,7 @@ func readMethods(r *Reader, dec Decoder) []*MethodInfo {
 func readDllDeclares(r *Reader, dec Decoder) []*DllDeclareInfo {
 	var out []*DllDeclareInfo
 	r.ReadBlocksWithIDAndMemAddr(func(er *Reader, id, mem int32) {
-		d := &DllDeclareInfo{ID: id}
+		d := &DllDeclareInfo{ID: id, MemoryAddr: mem}
 		d.Flags = er.ReadInt32()
 		d.ReturnDataType = er.ReadInt32()
 		d.Name = er.ReadStringWithLengthPrefix(dec)
@@ -247,7 +253,7 @@ func readDllDeclares(r *Reader, dec Decoder) []*DllDeclareInfo {
 func readStructs(r *Reader, dec Decoder) []*StructInfo {
 	var out []*StructInfo
 	r.ReadBlocksWithIDAndMemAddr(func(er *Reader, id, mem int32) {
-		s := &StructInfo{ID: id}
+		s := &StructInfo{ID: id, MemoryAddr: mem}
 		s.Flags = er.ReadInt32()
 		s.Name = er.ReadStringWithLengthPrefix(dec)
 		s.Comment = er.ReadStringWithLengthPrefix(dec)
@@ -260,13 +266,17 @@ func readStructs(r *Reader, dec Decoder) []*StructInfo {
 // readVariables 对应 AbstractVariableInfo.ReadVariables（ReadBlocksWithIdAndOffest）。
 func readVariables(r *Reader, dec Decoder, kind string) []*VariableInfo {
 	var out []*VariableInfo
-	r.ReadBlocksWithIDAndOffset(func(er *Reader, id int32) {
+	r.ReadBlocksWithIDAndOffsetBody(func(er *Reader, id int32, body []byte) {
+		br := NewReader(body)
 		v := &VariableInfo{ID: id, Kind: kind}
-		v.DataType = er.ReadInt32()
-		v.Flags = er.ReadInt16()
-		v.UBound = er.ReadInt32sFixed(int(er.ReadByte()))
-		v.Name = er.ReadCStyleString(dec)
-		v.Comment = er.ReadCStyleString(dec)
+		v.DataType = br.ReadInt32()
+		v.Flags = br.ReadInt16()
+		v.UBound = br.ReadInt32sFixed(int(br.ReadByte()))
+		v.Name = br.ReadCStyleString(dec)
+		v.Comment = br.ReadCStyleString(dec)
+		if br.Pos < len(body) {
+			v.Tail = body[br.Pos:]
+		}
 		out = append(out, v)
 	})
 	return out
@@ -278,6 +288,9 @@ func parseResourceSection(data []byte, dec Decoder) (*ResourceSection, error) {
 	rs := &ResourceSection{}
 	rs.Forms = readForms(r, dec)
 	rs.Constants = readConstants(r, dec)
+	if r.Pos < len(data) {
+		rs.Tail = data[r.Pos:]
+	}
 	return rs, nil
 }
 
@@ -299,15 +312,16 @@ func readForms(r *Reader, dec Decoder) []*FormInfo {
 // dataType==65539 为菜单，否则为控件；此处保留公共字段与原始细节字节。
 func readFormElements(r *Reader, dec Decoder) []*FormElement {
 	var out []*FormElement
-	r.ReadBlocksWithIDAndOffset(func(er *Reader, id int32) {
-		dataType := er.ReadInt32()
-		e := &FormElement{ID: id, DataType: dataType, IsMenu: dataType == 65539}
+	r.ReadBlocksWithIDAndOffsetBody(func(er *Reader, id int32, body []byte) {
+		br := NewReader(body)
+		dataType := br.ReadInt32()
+		e := &FormElement{ID: id, DataType: dataType, IsMenu: dataType == 65539, RawBody: body}
 		// FormControlInfo / FormMenuInfo 公共头：20 字节未知 + CStyleString 名称。
-		start := er.Pos
-		er.ReadBytes(20)
-		e.Name = er.ReadCStyleString(dec) // 名称
-		er.ReadCStyleString(dec)          // 注释（菜单无注释，同样占位）
-		e.RawDetail = er.Data[start:er.Pos]
+		start := br.Pos
+		br.ReadBytes(20)
+		e.Name = br.ReadCStyleString(dec) // 名称
+		e.Comment = br.ReadCStyleString(dec)
+		e.RawDetail = body[start:br.Pos]
 		out = append(out, e)
 	})
 	return out
@@ -316,11 +330,12 @@ func readFormElements(r *Reader, dec Decoder) []*FormElement {
 // readConstants 对应 ConstantInfo.ReadConstants。
 func readConstants(r *Reader, dec Decoder) []*ConstantInfo {
 	var out []*ConstantInfo
-	r.ReadBlocksWithIDAndOffset(func(er *Reader, id int32) {
+	r.ReadBlocksWithIDAndOffsetBody(func(er *Reader, id int32, body []byte) {
+		br := NewReader(body)
 		c := &ConstantInfo{ID: id}
-		c.Flags = er.ReadInt16()
-		c.Name = er.ReadCStyleString(dec)
-		c.Comment = er.ReadCStyleString(dec)
+		c.Flags = br.ReadInt16()
+		c.Name = br.ReadCStyleString(dec)
+		c.Comment = br.ReadCStyleString(dec)
 		kind := uint32(id) >> 28
 		switch kind {
 		case 1: // 常量
@@ -329,18 +344,21 @@ func readConstants(r *Reader, dec Decoder) []*ConstantInfo {
 			case 22:
 				c.Value, c.ValueKind = nil, "null"
 			case 23:
-				c.Value, c.ValueKind = er.ReadDouble(), "number"
+				c.Value, c.ValueKind = br.ReadDouble(), "number"
 			case 24:
-				c.Value, c.ValueKind = er.ReadInt32() != 0, "bool"
+				c.Value, c.ValueKind = br.ReadInt32() != 0, "bool"
 			case 25:
-				c.Value, c.ValueKind = er.ReadDouble(), "date"
+				c.Value, c.ValueKind = br.ReadDouble(), "date"
 			case 26:
-				c.Value, c.ValueKind = er.ReadBStr(dec), "string"
+				c.Value, c.ValueKind = br.ReadBStr(dec), "string"
 			}
 		case 2, 3: // 图片 / 声音
-			c.Value, c.ValueKind = er.ReadBytesWithLengthPrefix(), "resource"
+			c.Value, c.ValueKind = br.ReadBytesWithLengthPrefix(), "resource"
 		}
 		c.IsLongText = c.Flags&0x10 != 0
+		if br.Pos < len(body) {
+			c.Tail = body[br.Pos:]
+		}
 		out = append(out, c)
 	})
 	return out

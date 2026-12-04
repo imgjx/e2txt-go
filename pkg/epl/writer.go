@@ -99,8 +99,11 @@ func Save(f *EFile) ([]byte, error) {
 	for i, sec := range f.Sections {
 		raw := sec.Extra
 		if raw == nil {
-			raw = &RawSection{Name: sec.Name, Key: sec.Key, Data: sec.Raw,
-				IsOptional: sec.Extra == nil && sec.Key == SecLosable}
+			raw = &RawSection{Name: sec.Name, Key: sec.Key, Data: sec.Raw, IsOptional: sec.IsOptional}
+		}
+		data := sec.Raw
+		if len(data) == 0 {
+			data = raw.Data
 		}
 
 		// 构造 headerData（对应 WriteSection 内部的 MemoryStream）
@@ -114,15 +117,15 @@ func Save(f *EFile) ([]byte, error) {
 		} else {
 			hw.WriteInt32(0)
 		}
-		hw.WriteInt32(checkSum(raw.Data))
-		hw.WriteInt32(int32(len(raw.Data)))
+		hw.WriteInt32(checkSum(data))
+		hw.WriteInt32(int32(len(data)))
 		hw.WriteZeros(40)
 		header := hw.Bytes()
 
 		w.WriteUInt32(0x15117319) // 段 Magic
 		w.WriteInt32(checkSum(header))
 		w.WriteBytes(header)
-		w.WriteBytes(raw.Data)
+		w.WriteBytes(data)
 	}
 	return w.Bytes(), nil
 }

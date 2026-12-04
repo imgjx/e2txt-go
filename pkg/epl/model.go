@@ -24,9 +24,10 @@ type EFile struct {
 
 // Section 是解析后的段（用 Key 区分具体类型）。
 type Section struct {
-	Name    string
-	Key     int32
-	Raw     []byte
+	Name       string
+	Key        int32
+	IsOptional bool
+	Raw        []byte
 	Code    *CodeSection
 	Res     *ResourceSection
 	SysInfo *SystemInfo
@@ -36,10 +37,13 @@ type Section struct {
 // SystemInfo 对应 ESystemInfoSection。
 type SystemInfo struct {
 	ESystemVersion      Version
+	Unknown1            int32
 	Language            int32
 	EProjectFormatVer   Version
 	FileType            int32
+	Unknown2            int32
 	ProjectType         int32
+	Tail                []byte // 段尾剩余字节（原样保留）
 }
 
 type Version struct{ Major, Minor int16 }
@@ -54,6 +58,7 @@ type LibraryRef struct {
 	MinRequiredCmd   int32
 	MinRequiredType  int16
 	MinRequiredConst int16
+	Raw              string // 原始 \r 分隔行（保证重编码逐字节一致）
 }
 
 // CodeSection 对应 CodeSection。
@@ -61,6 +66,7 @@ type CodeSection struct {
 	AllocatedIDNum int32
 	Libraries      []*LibraryRef
 	Flag           int32
+	FlagExtra      []byte // Flag&1 时段的 16 字节附加数据
 	MainMethod     int32
 	IconData       []byte
 	DebugParams    string
@@ -69,12 +75,14 @@ type CodeSection struct {
 	GlobalVars     []*VariableInfo
 	Structs        []*StructInfo
 	DllDeclares    []*DllDeclareInfo
+	Tail           []byte // 段尾剩余字节（原样保留）
 }
 
 // ResourceSection 对应 ResourceSection。
 type ResourceSection struct {
 	Forms     []*FormInfo
 	Constants []*ConstantInfo
+	Tail      []byte // 段尾剩余字节（原样保留）
 }
 
 // VariableInfo 对应 AbstractVariableInfo（所有变量/参数/成员的公共结构）。
@@ -86,6 +94,7 @@ type VariableInfo struct {
 	Name     string
 	Comment  string
 	Kind     string // global/class/local/param/dllparam/structmember
+	Tail     []byte // 解析后剩余的尾部字节（原始格式里少数元素带 4 字节附加字段）
 }
 
 // ClassInfo 对应 ClassInfo。
@@ -122,6 +131,7 @@ type MethodInfo struct {
 // DllDeclareInfo 对应 DllDeclareInfo。
 type DllDeclareInfo struct {
 	ID             int32
+	MemoryAddr     int32
 	Flags          int32
 	ReturnDataType int32
 	Name           string
@@ -133,8 +143,9 @@ type DllDeclareInfo struct {
 
 // StructInfo 对应 StructInfo。
 type StructInfo struct {
-	ID      int32
-	Flags   int32
+	ID         int32
+	MemoryAddr int32
+	Flags      int32
 	Name    string
 	Comment string
 	Members []*VariableInfo
@@ -150,6 +161,7 @@ type ConstantInfo struct {
 	Value    interface{}
 	ValueKind string // null/number/bool/date/string/resource
 	IsLongText bool
+	Tail     []byte // 解析后剩余的尾部字节
 }
 
 // FormInfo 对应 FormInfo。
@@ -168,10 +180,12 @@ type FormElement struct {
 	ID          int32
 	DataType    int32
 	Name        string
+	Comment     string
 	Visible     bool
 	Disable     bool
 	IsMenu      bool
 	RawDetail   []byte
+	RawBody     []byte // 控件完整原始载荷（含 DataType 及其后全部字段）
 }
 
 // ---------- 标志位辅助 ----------
