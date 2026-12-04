@@ -2,8 +2,10 @@
 //
 //   - 双击无参数启动：交互菜单，不闪退
 //   - 拖拽文件到 exe：.e 解包 / .e.txt 打包 / .fne 列命令表 / 目录源码包打包
-//   - 命令行：-mode info|view|source|json|build|dir|dirbuild|dir2txt|txt2dir -src <文件> ...
+//   - 命令行：-mode info|view|source|json|build|e2dir|dir2e|dir2txt|txt2dir -src <文件> ...
+//     （dir=e2dir、dirbuild=dir2e 为兼容旧别名）
 //   - 双模式：单文件 .e.txt（AI 改一个 txt 快）与目录模式（拆分小文件，便于手改）互相转义
+//   - 两种文本形态均内嵌原始 .e base64，可独立反写，不依赖旁边的原始工程文件
 package main
 
 import (
@@ -30,7 +32,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.2.2"
+const version = "0.2.3"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
@@ -107,8 +109,8 @@ func banner() {
 	fmt.Println("   1. 解包 .e → 单文件 .e.txt（AI 改一个 txt 快）")
 	fmt.Println("   2. 打包 单文件 .e.txt → .e（基于原始 .e 无损重建）")
 	fmt.Println("  【目录模式】（大工程拆成多个小文件，便于手改）")
-	fmt.Println("   A. 解包 .e → 目录（每个子程序一个 txt，资源 base64 内联）")
-	fmt.Println("   B. 打包 目录 → .e（自包含，字节级无损）")
+	fmt.Println("   A. e2dir  解包 .e → 目录（每个子程序一个 txt，资源 base64 内联）")
+	fmt.Println("   B. dir2e  打包 目录 → .e（自包含，字节级无损）")
 	fmt.Println("   C. 目录 → 单文件 .e.txt")
 	fmt.Println("   D. 单文件 .e.txt → 目录")
 	fmt.Println("  【其它】")
@@ -198,7 +200,7 @@ func doUnpack(src, dst string) {
 		fmt.Printf("    ERROR 解析失败: %v\n", err)
 		return
 	}
-	text := epl.GenerateText(f)
+	text := epl.GenerateTextFull(f, data)
 	if dst == "" {
 		dst = stringsTrimExt(src) + ".e.txt"
 	}
@@ -207,6 +209,25 @@ func doUnpack(src, dst string) {
 		return
 	}
 	fmt.Printf("    单文件解包成功: %s (%d 字节, %d 行)\n", dst, len(text), strings.Count(text, "\n")+1)
+}
+
+// originalForText 优先从 txt 内嵌 base64 取原始工程；其次找同名 .e；最后找配套目录包。
+func originalForText(txtPath string) ([]byte, string) {
+	if txt, err := os.ReadFile(txtPath); err == nil {
+		if data, ok := epl.ExtractOriginalFromText(string(txt)); ok {
+			return data, "文本内嵌原始工程"
+		}
+	}
+	if p := findOriginalE(txtPath); p != "" {
+		if data, err := os.ReadFile(p); err == nil {
+			return data, p
+		}
+	}
+	dir := dirPathFor(txtPath)
+	if _, data, err := epl.DirLoad(dir); err == nil {
+		return data, dir
+	}
+	return nil, ""
 }
 
 // findOriginalE 依据文本文件路径找到同名原始 .e。
@@ -224,23 +245,14 @@ func findOriginalE(base string) string {
 }
 
 func doPack(src, dst string) {
-	// 本项目不含文本→.e 的完整编译器；打包采用「找到同名原始 .e → 无损重建」。
-	orig := findOriginalE(src)
-	if orig == "" {
-		// 若存在同名目录源码包，则优先用其自包含原始工程。
-		dir := dirPathFor(src)
-		if _, _, err := epl.DirLoad(dir); err == nil {
-			writeRebuiltFromDir(dir, dirPathOut(src, dir))
-			return
-		}
-		fmt.Printf("    ERROR 打包需要原始工程文件 %s.e（文本→.e 完整编译器未包含在本工具中）\n", stringsTrimExt(src))
+	// 本项目不含文本→.e 的完整编译器；打包采用「文本内嵌 base64 / 同名 .e → 无损重建」。
+	data, from := originalForText(src)
+	if data == nil {
+		fmt.Printf("    ERROR 打包需要原始工程数据（文本未内嵌 base64，且找不到 %s.e / 配套目录包）\n", stringsTrimExt(src))
+		fmt.Println("    提示：用本工具重新解包 .e 生成的 .e.txt 已自带内嵌数据，可独立打包。")
 		return
 	}
-	data, err := os.ReadFile(orig)
-	if err != nil {
-		fmt.Printf("    ERROR 读取原始工程失败: %v\n", err)
-		return
-	}
+	fmt.Printf("    使用 %s 作为重建来源\n", from)
 	writeRebuilt(data, dst, "单文件打包")
 }
 
@@ -352,14 +364,9 @@ func doDir2Txt(src, dst string) {
 }
 
 func doTxt2Dir(src, dst string) {
-	orig := findOriginalE(src)
-	if orig == "" {
-		fmt.Printf("    ERROR 单文件转目录需要同名原始 .e（%s.e）\n", stringsTrimExt(src))
-		return
-	}
-	data, err := os.ReadFile(orig)
-	if err != nil {
-		fmt.Printf("    ERROR 读取原始工程失败: %v\n", err)
+	data, from := originalForText(src)
+	if data == nil {
+		fmt.Printf("    ERROR 单文件转目录需要原始工程数据（文本未内嵌 base64，且找不到 %s.e）\n", stringsTrimExt(src))
 		return
 	}
 	if dst == "" {
@@ -370,7 +377,7 @@ func doTxt2Dir(src, dst string) {
 		fmt.Printf("    ERROR 转换失败: %v\n", err)
 		return
 	}
-	fmt.Printf("    单文件转目录成功: %s (%d 个文件)\n", dst, n)
+	fmt.Printf("    单文件转目录成功: %s (%d 个文件, 来源: %s)\n", dst, n, from)
 }
 
 // dirPathFor 依据 txt 路径推导目录源码包路径。
@@ -432,7 +439,7 @@ func printFneLib(lib *epl.FneLib) {
 /* ==================== 原有命令行模式 ==================== */
 
 func cliMain() {
-	mode := flag.String("mode", "info", "运行模式: info|view|source|json|build|dir|dirbuild|dir2txt|txt2dir")
+	mode := flag.String("mode", "info", "运行模式: info|view|e2txt|txt2e|json|build|e2dir|dir2e|dir2txt|txt2dir（source/dir/dirbuild 为旧别名）")
 	src := flag.String("src", "", "源 .e / .ec 文件，或目录源码包")
 	dst := flag.String("dst", "", "输出文件/目录（source/json/build/dir/... 模式）")
 	var fnes stringList
@@ -478,13 +485,17 @@ func cliMain() {
 		return
 	}
 
-	// 目录模式：输入输出都是目录/文本，不走单文件 Load 流程。
+	// 文本/目录模式：不走单文件 Load 流程。
 	switch *mode {
-	case "dir":
+	case "txt2e":
+		if *src == "" { cliUsage(); os.Exit(1) }
+		doPack(*src, *dst)
+		return
+	case "dir", "e2dir":
 		if *src == "" { cliUsage(); os.Exit(1) }
 		doUnpackDir(*src, *dst)
 		return
-	case "dirbuild":
+	case "dirbuild", "dir2e":
 		if *src == "" { cliUsage(); os.Exit(1) }
 		doPackDir(*src, *dst)
 		return
@@ -519,8 +530,8 @@ func cliMain() {
 		printInfo(f, len(data), *src)
 	case "view":
 		printView(f)
-	case "source":
-		text := epl.GenerateText(f)
+	case "source", "e2txt":
+		text := epl.GenerateTextFull(f, data)
 		out := *dst
 		if out == "" {
 			out = stringsTrimExt(*src) + ".e.txt"
@@ -578,13 +589,18 @@ func cliUsage() {
 	fmt.Println("  e2txt-go.exe <文件.e>                   拖拽：同时生成 .e.txt 与 .e.dir/ 目录源码包")
 	fmt.Println("  e2txt-go.exe <目录.e.dir>               拖拽：目录打包为 .e")
 	fmt.Println("  e2txt-go.exe <文件.e.txt>               拖拽：打包为 .rebuilt.e")
+	fmt.Println("  【.e ↔ 目录】")
+	fmt.Println("  -mode e2txt     -src 工程.e       [-dst 文件.txt]  .e → 自包含单文件源码（source 为旧别名）")
+	fmt.Println("  -mode txt2e     -src 文件.e.txt   [-dst 文件.e]    单文件 → .e（用内嵌原始工程）")
+	fmt.Println("  -mode e2dir     -src 工程.e       [-dst 目录]      .e → 目录源码包（子程序拆分 + 资源base64）")
+	fmt.Println("  -mode dir2e     -src 目录.e.dir   [-dst 文件.e]    目录 → .e（字节级无损）")
+	fmt.Println("    （source / dir / dirbuild 是上面模式的旧别名，继续可用）")
 	fmt.Println("  【双模式互相转义】")
-	fmt.Println("  -mode dir       -src 工程.e       [-dst 目录]      .e → 目录源码包（子程序拆分 + 资源base64）")
-	fmt.Println("  -mode dirbuild  -src 目录.e.dir   [-dst 文件.e]    目录源码包 → .e（字节级无损）")
-	fmt.Println("  -mode dir2txt   -src 目录.e.dir   [-dst 文件.txt]  目录 → 单文件 txt")
-	fmt.Println("  -mode txt2dir   -src 文件.e.txt   [-dst 目录]      单文件 txt + 原始 .e → 目录")
+	fmt.Println("  -mode dir2txt   -src 目录.e.dir   [-dst 文件.txt]  目录 → 自包含单文件 txt")
+	fmt.Println("  -mode txt2dir   -src 文件.e.txt   [-dst 目录]      单文件 txt → 目录（用内嵌原始工程）")
 	fmt.Println("  【其它】")
 	fmt.Println("  -mode info|view|source|json|build -src 工程.e [-dst 输出]")
+	fmt.Println("  -mode source 生成的 .e.txt 与目录包一样自包含（尾部内嵌原始 .e base64），可独立打包/转目录")
 	fmt.Println("  -no-builtin - 禁用内置命令配对表（默认已内置 2375 条命令，零外部文件）")
 	fmt.Println("  -fne-list  - 列出支持库命令表")
 }

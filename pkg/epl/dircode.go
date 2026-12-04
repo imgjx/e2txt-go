@@ -233,11 +233,11 @@ func DirLoad(dir string) (*EFile, []byte, error) {
 	return f, data, nil
 }
 
-// DirToText 把目录源码包导出为单文件 .e.txt 文本（与 -mode source 输出一致）。
+// DirToText 把目录源码包导出为单文件 .e.txt 文本（与 -mode source 输出一致，自包含）。
 func DirToText(dir string) (string, error) {
-	f, _, err := DirLoad(dir)
+	f, data, err := DirLoad(dir)
 	if err != nil { return "", err }
-	return GenerateText(f), nil
+	return GenerateTextFull(f, data), nil
 }
 
 // TextToDir 把「单文件 .e.txt + 原始 .e 字节」转换写为目录源码包。

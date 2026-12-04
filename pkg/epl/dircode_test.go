@@ -26,6 +26,27 @@ func TestResourceBase64RoundTrip(t *testing.T) {
 	}
 }
 
+func TestSelfContainedTextRoundTrip(t *testing.T) {
+	// 用合成的最小工程 + 含二进制的原始字节，避免依赖外部样本。
+	f := &EFile{Code: &CodeSection{}}
+	original := []byte{0x43, 0x4E, 0x57, 0x54, 0x45, 0x50, 0x52, 0x47, 0x00, 0xFF, 0xFE}
+	text := GenerateTextFull(f, original)
+	if !strings.Contains(text, embedBegin) || !strings.Contains(text, embedEnd) {
+		t.Fatal("自包含文本缺少原始工程 base64 嵌入块")
+	}
+	got, ok := ExtractOriginalFromText(text)
+	if !ok {
+		t.Fatal("提取内嵌原始工程失败")
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("内嵌原始工程字节不一致: %d vs %d", len(got), len(original))
+	}
+	// 普通文本（无嵌入块）应安全返回 false
+	if _, ok := ExtractOriginalFromText(".子程序 测试\n"); ok {
+		t.Fatal("无嵌入块的文本不应提取出原始工程")
+	}
+}
+
 func TestValidCommandName(t *testing.T) {
 	for _, bad := range []string{"", "   ", "???", "？？", "? ? ?"} {
 		if validCommandName(bad) {

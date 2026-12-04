@@ -26,7 +26,12 @@ go build -o e2txt-go ./cmd/e2txt
 | **单文件模式** | `xxx.e.txt`（一个文件，二进制资源以 base64 内联） | AI 改一个 txt 快，整库上下文连贯 |
 | **目录模式** | `xxx.e.dir/`（按程序集/子程序拆成多个小 txt） | 几 MB 大工程不便手改，逐文件编辑 |
 
-两种模式都包含完整的二进制资源（图片/声音/字节集常量以 `<资源base64:...>` 内联），是「完整源码」。目录内另存 `_原始工程.e.base64.txt`，使目录**自包含**，可直接字节级无损反写回 `.e`。
+两种模式都包含完整的二进制资源（图片/声音/字节集常量以 `<资源base64:...>` 内联），是「完整源码」，并且**都自包含**：
+
+- 目录模式：`_原始工程.e.base64.txt` 保存原始 `.e` 字节。
+- 单文件模式：文本尾部附一段注释形式的原始工程 base64（`@e2txt:原始工程base64` 标记块），AI 编辑时可忽略。
+
+因此两种形态都能**独立反写回 `.e`**，无需旁边存在原始 `.e` 文件，双向转换真正闭环。
 
 ## 快速开始（Windows 图形用法）
 
@@ -37,7 +42,7 @@ go build -o e2txt-go ./cmd/e2txt
 - **拖拽** 文件到 `e2txt-go.exe` 图标上：
   - 拖入 `xxx.e` → **同时**生成 `xxx.e.txt` 与 `xxx.e.dir/`（两种模式都给你）
   - 拖入目录 `xxx.e.dir` → 打包为 `xxx.e.rebuilt.e`
-  - 拖入 `xxx.e.txt` → 找到同名原始 `.e` 后无损重建（若无原始 `.e` 但有同名目录包，则直接用目录包）
+  - 拖入 `xxx.e.txt` → 用文本内嵌的原始工程无损重建（也兼容同名原始 `.e` / 目录包）
   - 拖入 `xxx.fne` / `xxx.fnr` → 列出该库的命令表
   - 支持一次拖入多个文件
 
@@ -49,13 +54,13 @@ go build -o e2txt-go ./cmd/e2txt
 ./e2txt-go -mode view  -src 例子.e
 ./e2txt-go -mode json  -src 例子.e
 
-# 单文件模式
-./e2txt-go -mode source -src 例子.e -dst 还原源码.e.txt
-./e2txt-go -mode build  -src 例子.e -dst 重建.e
+# 单文件模式（e2txt/txt2e 是自包含双向对；source/build 为旧别名）
+./e2txt-go -mode e2txt   -src 例子.e       -dst 还原源码.e.txt
+./e2txt-go -mode txt2e   -src 还原源码.e.txt -dst 重建.e   # 无需原始 .e
 
-# 目录模式（解包 → 编辑 → 反写）
-./e2txt-go -mode dir      -src 例子.e           -dst 例子.e.dir
-./e2txt-go -mode dirbuild -src 例子.e.dir       -dst 例子.rebuilt.e
+# 目录模式（e2dir/dir2e 是自包含双向对；dir/dirbuild 为旧别名）
+./e2txt-go -mode e2dir    -src 例子.e           -dst 例子.e.dir
+./e2txt-go -mode dir2e    -src 例子.e.dir       -dst 例子.rebuilt.e
 ./e2txt-go -mode dir2txt  -src 例子.e.dir       -dst 从目录导出.e.txt
 ./e2txt-go -mode txt2dir  -src 例子.e.txt       -dst 例子.e.dir
 
@@ -68,13 +73,14 @@ go build -o e2txt-go ./cmd/e2txt
 |------|------|
 | `info` | 版本、段数及符号统计 |
 | `view` | 列出全部可读符号 |
-| `source` | 反编译字节码 → 单文件易语言文本（控制流、运算符、真实库命令名、资源 base64） |
+| `e2txt`（`source`） | 反编译字节码 → 自包含单文件易语言文本（控制流、运算符、真实库命令名、资源 base64、原始工程 base64） |
+| `txt2e` | 自包含单文件 txt → `.e`（字节级无损，无需原始工程） |
 | `json` | 导出完整结构 |
 | `build` | 结构化模型 → `.e`（校验通过后写出） |
-| `dir` | 解包为目录源码包（子程序拆分 + 资源 base64 + 原始工程自包含） |
-| `dirbuild` | 目录源码包 → `.e`（字节级无损） |
-| `dir2txt` | 目录源码包 → 单文件 txt |
-| `txt2dir` | 单文件 txt + 同名原始 `.e` → 目录源码包 |
+| `e2dir`（`dir`） | 解包为目录源码包（子程序拆分 + 资源 base64 + 原始工程自包含） |
+| `dir2e`（`dirbuild`） | 目录源码包 → `.e`（字节级无损） |
+| `dir2txt` | 目录源码包 → 自包含单文件 txt |
+| `txt2dir` | 单文件 txt → 目录源码包（用内嵌原始工程） |
 
 | 参数 | 说明 |
 |------|------|
@@ -98,10 +104,16 @@ go build -o e2txt-go ./cmd/e2txt
 - 未指定 `.fne` 且不在内置表中的命令，退化为 `支持库名.命令#N` 占位，不影响其余内容。
 - 部分支持库把未命名/保留命令槽在 DLL 内写成字面 `???`（如 commobj/sqlite3/iext3），这类占位名已在内置表与解析阶段过滤，不再输出为看似乱码的 `???`，而是退化为「库名.命令#N」。
 - 非标准格式的库（UPX 加壳的 IDE 插件、Lua 驱动库、Delphi 编译库）不会硬解析出并不存在的命令名，而是返回 `upx-packed` / `nonstandard` 诊断状态与推测库名；UPX 加壳库可先 `upx -d` 脱壳后再解析。
-- 文本→`.e` 的完整编译器未包含在本工具中：打包基于原始 `.e`（单文件模式需同名原始 `.e`，或在目录模式下用目录内自包含的原始工程）做字节级无损重建。
+- 文本→`.e` 的完整编译器未包含在本工具中：打包基于原始 `.e` 做字节级无损重建。单文件 txt 与目录包都内嵌了原始工程，因此可**独立**反写，无需同名 `.e`；但你改动的易语言文本不会被编译回字节码（工具不含编译器），这点请知悉。
 - 本项目用于逆向学习与个人数据恢复，请遵守相关软件许可。
 
 ## 更新日志
+
+### v0.2.3
+
+- **双向转换完整闭环**：e2txt/txt2e 与 e2dir/dir2e 两对自包含双向模式。单文件 txt 尾部内嵌原始工程 base64，可独立反写回 `.e`，不再依赖同名原始 `.e`。
+- 新增 `e2dir`/`dir2e`/`e2txt`/`txt2e` 模式名（`dir`/`dirbuild`/`source` 保留为旧别名）。
+- 以真实 4.5MB 工程（`小栗子.e`，5738 子程序 / 5922 目录文件）实测：e↔txt↔dir 各路径往返均字节级一致。
 
 ### v0.2.2
 
