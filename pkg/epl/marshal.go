@@ -335,7 +335,14 @@ func marshalConstants(list []*ConstantInfo) []byte {
 			bw.WriteUInt64(float64bits(asFloat(c.Value)))
 		case "bool":
 			bw.WriteByte(24)
-			if v, _ := c.Value.(bool); v {
+			v, _ := c.Value.(bool)
+			if c.ValueSize == 2 {
+				if v {
+					bw.WriteInt16(-1)
+				} else {
+					bw.WriteInt16(0)
+				}
+			} else if v {
 				bw.WriteInt32(-1)
 			} else {
 				bw.WriteInt32(0)

@@ -161,6 +161,7 @@ type ConstantInfo struct {
 	Value    interface{}
 	ValueKind string // null/number/bool/date/string/resource
 	IsLongText bool
+	ValueSize int   // 逻辑值占几个字节（原件里布尔常量有 2 字节和 4 字节两种写法）
 	Tail     []byte // 解析后剩余的尾部字节
 }
 

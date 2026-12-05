@@ -45,7 +45,7 @@ const (
 // PackText 把工程打包成单文件文本（自包含、可反写）。
 func PackText(f *EFile, original []byte) (string, error) {
 	sink := newMemSink()
-	if _, err := dirUnpackTo(f, original, sink); err != nil {
+	if _, err := dirExport(f, sink); err != nil {
 		return "", err
 	}
 	keys := make([]string, 0, len(sink.files))
@@ -102,21 +102,21 @@ func PackText(f *EFile, original []byte) (string, error) {
 // bundleRank 决定单文件包里各段的先后顺序：说明/结构/资源在前，源码在后。
 func bundleRank(rel string) (int, string) {
 	switch {
-	case rel == dirManifest:
+	case rel == dxManifest:
 		return 0, rel
-	case rel == dirProjInfo:
+	case rel == dxInfoFile:
 		return 1, rel
-	case rel == dirConstants || rel == dirGlobals:
+	case rel == dxConstFile || rel == dxGlobals:
 		return 2, rel
-	case strings.HasPrefix(rel, dirStructDir+"/"):
+	case strings.HasPrefix(rel, dxMetaDir+"/"):
 		return 3, rel
-	case strings.HasPrefix(rel, dirResDir+"/"):
+	case strings.HasPrefix(rel, dxResDir+"/"):
 		return 4, rel
-	case strings.HasPrefix(rel, dirStructTypeDir+"/"):
+	case strings.HasPrefix(rel, dxTypeDir+"/"):
 		return 5, rel
-	case strings.HasPrefix(rel, dirDllDir+"/"):
+	case strings.HasPrefix(rel, dxDllDir+"/"):
 		return 6, rel
-	case strings.HasPrefix(rel, dirFormDir+"/"):
+	case strings.HasPrefix(rel, dxFormDir+"/"):
 		return 7, rel
 	default:
 		return 8, rel

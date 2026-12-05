@@ -339,14 +339,21 @@ func readConstants(r *Reader, dec Decoder) []*ConstantInfo {
 		kind := uint32(id) >> 28
 		switch kind {
 		case 1: // 常量
-			t := er.ReadByte()
+			t := br.ReadByte()
 			switch t {
 			case 22:
 				c.Value, c.ValueKind = nil, "null"
 			case 23:
 				c.Value, c.ValueKind = br.ReadDouble(), "number"
 			case 24:
-				c.Value, c.ValueKind = br.ReadInt32() != 0, "bool"
+				// 布尔常量的值时宽不统一：多数写 4 字节，也有写 2 字节的。
+				// 按剩余长度判断，避免多读 2 字节把常量长度算错。
+				if len(body)-br.Pos == 2 {
+					c.Value, c.ValueSize = br.ReadInt16() != 0, 2
+				} else {
+					c.Value, c.ValueSize = br.ReadInt32() != 0, 4
+				}
+				c.ValueKind = "bool"
 			case 25:
 				c.Value, c.ValueKind = br.ReadDouble(), "date"
 			case 26:

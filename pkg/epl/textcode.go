@@ -20,6 +20,7 @@ type NameMap struct {
 	classes   map[int32]string
 	libs      []*LibraryRef
 	structs   map[int32]string
+	structDup map[string]bool // 同名数据类型（名称有歧义，渲染成 数据类型_XXXXXXXX）
 	dlls      map[int32]string // DLL命令 ID -> 名称
 	memberDup   map[string]bool  // 成员名重复（需显式写法）
 	memberKnown map[int32]bool   // 真正属于数据类型/程序集的成员 ID
@@ -38,7 +39,7 @@ func NewNameMap(f *EFile) *NameMap {
 	nm := &NameMap{
 		methods: map[int32]string{}, vars: map[int32]string{},
 		consts: map[int32]string{}, classes: map[int32]string{}, structs: map[int32]string{},
-		dlls: map[int32]string{}, memberDup: map[string]bool{}, memberKnown: map[int32]bool{}, constDup: map[string]bool{}, dllDup: map[string]bool{}, methodDup: map[string]bool{}, memberName: map[[2]int32]string{}, varDup: map[string]bool{}, varNames: map[string]bool{}, varAmbiguous: map[int32]bool{},
+		dlls: map[int32]string{}, structDup: map[string]bool{}, memberDup: map[string]bool{}, memberKnown: map[int32]bool{}, constDup: map[string]bool{}, dllDup: map[string]bool{}, methodDup: map[string]bool{}, memberName: map[[2]int32]string{}, varDup: map[string]bool{}, varNames: map[string]bool{}, varAmbiguous: map[int32]bool{},
 	}
 	if f.Code == nil { return nm }
 	nm.file = f
@@ -59,6 +60,18 @@ func NewNameMap(f *EFile) *NameMap {
 	}
 	for _, c := range f.Code.Classes { nm.classes[c.ID] = c.Name }
 	for _, s := range f.Code.Structs { nm.structs[s.ID] = s.Name }
+	{
+		seen := map[string]bool{}
+		for _, s := range f.Code.Structs {
+			if s.Name == "" {
+				continue
+			}
+			if seen[s.Name] {
+				nm.structDup[s.Name] = true
+			}
+			seen[s.Name] = true
+		}
+	}
 	addVars := func(vs []*VariableInfo) {
 		for _, v := range vs {
 			nm.vars[v.ID] = v.Name
@@ -285,7 +298,11 @@ func (nm *NameMap) dataTypeName(dt int32) string {
 	case 0x80000005: return "字节集"
 	case 0x80000006: return "子程序指针"
 	}
-	if v, ok := nm.structs[dt]; ok { return v }
+	if v, ok := nm.structs[dt]; ok {
+		if !nm.structDup[v] {
+			return v
+		}
+	}
 	return fmt.Sprintf("数据类型_%08X", uint32(dt))
 }
 

@@ -3,7 +3,6 @@ package epl
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -66,53 +65,49 @@ func TestDirUnpackAndBuild(t *testing.T) {
 	if err != nil {
 		t.Skipf("样本不可用: %v", err)
 	}
-	dir := filepath.Join(t.TempDir(), "src.e.dir")
-	n, err := DirUnpack(f, original, dir)
-	if err != nil {
-		t.Fatalf("DirUnpack 失败: %v", err)
+	// 目录模式的核心是「导出 → 重建」的可逆性，这一路全程在内存里跑，
+	// 不必把几万个文件写到磁盘（旧写法在大工程上要 10 分钟）。
+	sink := newMemSink()
+	if _, err := dirExport(f, sink); err != nil {
+		t.Fatalf("dirExport 失败: %v", err)
 	}
-	if n < 2 {
-		t.Fatalf("目录文件过少: %d", n)
+	if _, ok := sink.files[dxManifest]; !ok {
+		t.Fatalf("缺少 %s", dxManifest)
 	}
-	// 目录里不允许出现原始工程副本（必须真实重建）
-	if _, err := os.Stat(filepath.Join(dir, "_原始工程.e")); err == nil {
+	hasClass := false
+	for k := range sink.files {
+		if strings.HasPrefix(k, dxClassDir+"/") {
+			hasClass = true
+			break
+		}
+	}
+	if !hasClass {
+		t.Fatalf("缺少 %s/ 目录", dxClassDir)
+	}
+	if _, ok := sink.files["_原始工程.e"]; ok {
 		t.Fatal("目录模式不应保存原始工程副本")
 	}
-	if _, err := os.Stat(filepath.Join(dir, dirResDir)); err != nil {
-		t.Fatalf("缺少资源常量目录: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, dirClassDir)); err != nil {
-		t.Fatalf("缺少程序集目录: %v", err)
-	}
-	files, err := ListTextFiles(dir)
-	if err != nil || len(files) == 0 {
-		t.Fatalf("列出文本文件失败: %v (%d)", err, len(files))
-	}
 
-	// 从目录真实重建 .e
-	g, data, err := DirLoad(dir)
+	_, data, err := dirImport(memSrc{files: sink.files})
 	if err != nil {
-		t.Fatalf("DirLoad 失败: %v", err)
+		t.Fatalf("dirImport 失败: %v", err)
 	}
-	if g.Code == nil || len(g.Code.Methods) != len(f.Code.Methods) {
-		t.Fatal("重建工程子程序数不一致")
+	if !bytes.Equal(data, original) {
+		t.Fatalf("重建字节不一致: %d vs %d", len(data), len(original))
 	}
-	// 代码段逐字节一致（表达式与语句流）
-	if !bytes.Equal(MarshalCode(f.Code), MarshalCode(g.Code)) {
-		t.Fatalf("重建后的程序段字节不一致: %d vs %d", len(MarshalCode(f.Code)), len(MarshalCode(g.Code)))
-	}
-	if !bytes.Equal(MarshalResource(f.Resources), MarshalResource(g.Resources)) {
-		t.Fatal("重建后的资源段字节不一致")
-	}
-	t.Logf("重建字节 %d（原始 %d）", len(data), len(original))
+	t.Logf("目录重建 %d 字节，与原件一致", len(data))
 
-	// 目录 → 单文件文本
-	text, err := DirToText(dir)
+	// 目录内容再打成单文件文本，仍应重建出同样的字节
+	text, err := PackText(f, original)
 	if err != nil {
-		t.Fatalf("DirToText 失败: %v", err)
+		t.Fatalf("PackText 失败: %v", err)
 	}
-	if text == "" {
-		t.Fatal("目录转单文件文本为空")
+	out, ok := UnpackTextToBytes(text)
+	if !ok {
+		t.Fatal("单文件文本无法重新打包")
+	}
+	if !bytes.Equal(out, original) {
+		t.Fatalf("单文件模式字节不一致: %d vs %d", len(out), len(original))
 	}
 }
 
