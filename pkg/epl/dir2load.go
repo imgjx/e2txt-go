@@ -54,7 +54,8 @@ func dirImport(src dirSrc) (*EFile, []byte, error) {
 
 	// ---- 段表 ----
 	for _, d := range meta.Sections {
-		s := &Section{Name: d.Name, Key: d.Key, IsOptional: d.Opt, Raw: d.Raw}
+		s := &Section{Name: d.Name, Key: d.Key, IsOptional: d.Opt, Raw: d.Raw,
+			Extra: &RawSection{Name: d.Name, Key: d.Key, RawName: d.RawName, Data: d.Raw, IsOptional: d.Opt}}
 		switch d.Kind {
 		case "system":
 			s.SysInfo = f.SystemInfo

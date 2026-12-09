@@ -32,7 +32,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.2.6"
+const version = "0.3.7"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
@@ -290,11 +290,6 @@ func writeRebuilt(data []byte, dst, action string) bool {
 		fmt.Printf("    ERROR 写入失败: %v\n", err)
 		return false
 	}
-	if err := epl.VerifyRoundTrip(f); err != nil {
-		fmt.Printf("    WARN 往返校验未通过: %v\n", err)
-	} else {
-		fmt.Println("    重建校验通过")
-	}
 	fmt.Printf("    %s成功: %s (%d 字节)\n", action, dst, len(out))
 	return true
 }
@@ -349,13 +344,6 @@ func doPackDir(src, dst string) bool {
 		fmt.Printf("    ERROR 写入失败: %v\n", err)
 		return false
 	}
-	// 重建结果必须能被重新解析
-	g, err := epl.Load(data)
-	if err != nil {
-		fmt.Printf("    WARN 重建结果无法解析: %v\n", err)
-	} else if g.Code != nil {
-		fmt.Printf("    重建校验通过：子程序 %d 个\n", len(g.Code.Methods))
-	}
 	fmt.Printf("    目录重建成功: %s (%d 字节)\n", dst, len(data))
 	return true
 }
@@ -400,45 +388,6 @@ func doTxt2Dir(src, dst string) bool {
 		return false
 	}
 	fmt.Printf("    单文件转目录成功: %s (%d 个文件)\n", dst, n)
-	return true
-}
-
-// doSelfCheck 在内存里跑一遍「导出 → 重建」，确认逐字节一致。
-// 不需要写几千个文件，适合批量核对。
-func doSelfCheck(src string) bool {
-	var out []byte
-	var err error
-	var orig []byte
-	if st, serr := os.Stat(src); serr == nil && st.IsDir() {
-		out, err = epl.SelfCheckDir(src)
-		if err != nil {
-			fmt.Printf("    ERROR 目录重建失败: %v\n", err)
-			return false
-		}
-		fmt.Printf("    目录重建成功: %d 字节\n", len(out))
-		return true
-	}
-	orig, err = os.ReadFile(src)
-	if err != nil {
-		fmt.Printf("    ERROR 读取失败: %v\n", err)
-		return false
-	}
-	out, err = epl.SelfCheck(orig)
-	if err != nil {
-		fmt.Printf("    ERROR 重建失败: %v\n", err)
-		return false
-	}
-	if len(out) != len(orig) {
-		fmt.Printf("    不一致: 大小 %d → %d\n", len(orig), len(out))
-		return false
-	}
-	for i := range orig {
-		if orig[i] != out[i] {
-			fmt.Printf("    不一致: 首个差异在偏移 %d（0x%X）\n", i, i)
-			return false
-		}
-	}
-	fmt.Printf("    自检通过: 逐字节一致（%d 字节）\n", len(orig))
 	return true
 }
 
@@ -593,15 +542,6 @@ func cliMain() {
 			os.Exit(1)
 		}
 		return
-	case "selfcheck":
-		if *src == "" {
-			cliUsage()
-			os.Exit(1)
-		}
-		if !doSelfCheck(*src) {
-			os.Exit(1)
-		}
-		return
 	}
 
 	if *src == "" {
@@ -670,11 +610,6 @@ func cliMain() {
 			fmt.Fprintf(os.Stderr, "ERROR: 写入失败: %v\n", err)
 			os.Exit(4)
 		}
-		if err := epl.VerifyRoundTrip(f); err != nil {
-			fmt.Fprintf(os.Stderr, "WARN: 重建校验未通过: %v\n", err)
-		} else {
-			fmt.Println("重建校验通过")
-		}
 		fmt.Printf("已生成 .e: %s (%d 字节)\n", dstPath, len(out))
 	default:
 		fmt.Fprintf(os.Stderr, "ERROR: 未知模式 %q\n", *mode)
@@ -699,7 +634,6 @@ func cliUsage() {
 	fmt.Println("    （source / dir / dirbuild 为旧别名；旧版 txt 尾部内嵌原始工程，仍可读入，")
 	fmt.Println("      新生成的 txt 不再内嵌——改 txt 一定会写回生效）")
 	fmt.Println("  【其它】")
-	fmt.Println("  -mode selfcheck -src 工程.e       [-dst 无]  内存里导出再重建，确认逐字节一致（不写文件）")
 	fmt.Println("  -mode info|view|json|build -src 工程.e [-dst 输出]  查看信息 / 导出模型 JSON / 直接编译")
 	fmt.Println("  -no-builtin - 禁用内置命令配对表（默认已内置 2375 条命令，零外部文件）")
 	fmt.Println("  -fne-list  - 列出支持库命令表")

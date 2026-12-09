@@ -67,8 +67,15 @@ func (b *blockScope) close() {
 func (a *codeAssembler) writeExpr(e Expr) error {
 	switch x := e.(type) {
 	case *NumberLit:
-		a.expr.WriteByte(0x17)
-		a.expr.WriteUInt64(float64bits(x.Value))
+		// 整数写成紧凑整数（0x3B），小数写成 double（0x17）。
+		// 这样用户写 123456 重建回来还是 123456，不会变成 123456.0。
+		if x.IsInt {
+			a.expr.WriteByte(0x3B)
+			a.expr.WriteInt32(x.IntVal)
+		} else {
+			a.expr.WriteByte(0x17)
+			a.expr.WriteUInt64(float64bits(x.Value))
+		}
 	case *BoolLit:
 		a.expr.WriteByte(0x18)
 		if x.Value { a.expr.WriteInt16(-1) } else { a.expr.WriteInt16(0) }

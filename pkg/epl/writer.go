@@ -109,7 +109,11 @@ func Save(f *EFile) ([]byte, error) {
 		// 构造 headerData（对应 WriteSection 内部的 MemoryStream）
 		hw := NewWriter()
 		hw.WriteInt32(raw.Key)
-		hw.WriteBytes(encodeName(raw.Key, raw.Name))
+		if len(raw.RawName) == 30 {
+			hw.WriteBytes(raw.RawName)
+		} else {
+			hw.WriteBytes(encodeName(raw.Key, raw.Name))
+		}
 		hw.WriteZeros(2)
 		hw.WriteInt32(int32(i + 1)) // index 从 1 开始
 		if raw.IsOptional {

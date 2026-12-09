@@ -204,6 +204,10 @@ func findBundleEndLine(text string, pos int) int {
 		}
 		p := pos + i
 		if p == 0 || text[p-1] == '\n' {
+			if p-1 < pos {
+				// 段内容为空：结束标记紧跟在段头后面
+				return pos
+			}
 			return p - 1 // 指向结束标记前的换行，内容区不含它
 		}
 		pos = p + len(bundleEndTag)

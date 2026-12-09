@@ -69,7 +69,8 @@ func readSection(r *Reader, dec Decoder, cryptEC bool) (*RawSection, error) {
 	}
 	headerCRC := r.ReadInt32() // InfoCheckSum
 	key := r.ReadInt32()
-	name := decodeName(key, r.ReadBytes(30))
+	nameField := r.ReadBytes(30)
+	name := decodeName(key, nameField)
 	r.ReadInt16() // 对齐填充
 	r.ReadInt32() // Index（文件内序号，写回时统一重排）
 	isOptional := r.ReadInt32() != 0
@@ -80,7 +81,7 @@ func readSection(r *Reader, dec Decoder, cryptEC bool) (*RawSection, error) {
 	}
 	r.ReadBytes(40) // 保留
 	data := r.ReadBytes(int(dataLen))
-	return &RawSection{Key: key, Name: name, IsOptional: isOptional, Data: data,
+	return &RawSection{Key: key, Name: name, RawName: nameField, IsOptional: isOptional, Data: data,
 		HeaderCRC: headerCRC, DataCRC: dataCRC}, nil
 }
 

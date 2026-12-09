@@ -58,6 +58,9 @@ type dxSectionMeta struct {
 	Opt  bool   `json:"可选,omitempty"`
 	Kind string `json:"类型"` // raw/system/code/resource
 	Raw  []byte `json:"原始,omitempty"`
+	// 段头那 30 字节原名。原件里有几个段（如结束段）这个字段是垃圾字节，
+	// 不原样写回就没法逐字节一致，所以照抄。
+	RawName []byte `json:"原名,omitempty"`
 }
 
 type dxSysMeta struct {
@@ -1271,6 +1274,9 @@ func dirExport(f *EFile, sink dirSink) (int, error) {
 	var rm *dxResMeta
 	for _, s := range f.Sections {
 		m := dxSectionMeta{Name: s.Name, Key: s.Key, Opt: s.IsOptional, Kind: "raw", Raw: s.Raw}
+		if s.Extra != nil {
+			m.RawName = s.Extra.RawName
+		}
 		switch s.Key {
 		case SecSystemInfo:
 			m.Kind, m.Raw = "system", nil
@@ -1570,11 +1576,10 @@ func renderManifest(f *EFile) string {
 	b.WriteString("  __调用目标(对象, 命令号, 参数...)   支持库命令（未载入库表时用命令号表示）\n")
 	b.WriteString("  __库常量(库序号, 常量号)            支持库常量\n")
 	b.WriteString("  __变量(ID).__成员(...)              数组 / 类成员访问\n")
-	b.WriteString("  __空命令                            空语句（原文如此，删掉会改变字节码）\n\n")
+	b.WriteString("  __空命令(N, M, F)                   带标志位的空语句（很少见，原样保留就行）\n\n")
 	b.WriteString("极少数子程序的原始字节还带文本表达不了的细节（例如行尾注释标志位）：\n")
 	b.WriteString("这类文件没改过就按原件原样写回，改了则以文本内容为准重新生成。\n\n")
-	b.WriteString("反写：e2txt-go -mode dir2e <目录> <输出.e>\n")
-	b.WriteString("核对：e2txt-go -mode selfcheck -src <输出.e>   内存里导出再重建，逐字节比对（不写文件）\n\n")
+	b.WriteString("反写：e2txt-go -mode dir2e <目录> <输出.e>\n\n")
 	if f.SystemInfo != nil {
 		fmt.Fprintf(&b, "易语言版本: %d.%d    格式版本: %d.%d\n",
 			f.SystemInfo.ESystemVersion.Major, f.SystemInfo.ESystemVersion.Minor,

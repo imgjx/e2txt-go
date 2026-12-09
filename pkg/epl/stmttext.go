@@ -62,10 +62,16 @@ func splitComment(line string) (string, string) {
 }
 
 // splitKeyword 取出语句首关键字与其余部分。
+// 兼容易语言写法（.如果真 / .判断开始 …）与早期不带点的写法。
 func splitKeyword(code string) (string, string) {
+	code = strings.TrimSpace(code)
+	if strings.HasPrefix(code, ".") {
+		code = strings.TrimSpace(code[1:])
+	}
 	for _, kw := range []string{
 		"如果真结束", "如果真", "如果结束", "否则如果", "否则", "如果",
-		"判断循环首", "循环判断尾", "循环判断首", "计次循环首", "变量循环首", "循环尾",
+		"判断开始", "判断循环首", "判断循环尾", "循环判断尾", "循环判断首",
+		"计次循环首", "计次循环尾", "变量循环首", "变量循环尾", "循环尾", "循环首",
 		"判断某 Case", "判断某分支", "判断结束", "判断", "默认",
 	} {
 		if code == kw {
@@ -97,8 +103,25 @@ func (p *stmtParser) parseBlock(stops map[string]bool) ([]Stmt, string, error) {
 			return out, "", nil
 		}
 		raw := strings.TrimSpace(p.lines[p.idx])
-		if raw == "" || strings.HasPrefix(raw, "'") || strings.HasPrefix(raw, "//") {
+		if raw == "" || strings.HasPrefix(raw, "//") {
 			p.idx++
+			continue
+		}
+		// 屏蔽语句（易语言里被停用的代码）
+		if strings.HasPrefix(raw, "'@屏蔽 ") {
+			e, err := ParseExprText(strings.TrimSpace(raw[len("'@屏蔽 "):]), p.env)
+			if err != nil {
+				return nil, "", fmt.Errorf("第 %d 行: %v", p.idx+1, err)
+			}
+			p.idx++
+			out = append(out, &ExprStmt{Expr: e, Mask: true})
+			continue
+		}
+		// 纯注释行就是一条空语句（注释本身也是代码里的内容，不能丢）
+		if strings.HasPrefix(raw, "'") {
+			cm := strings.TrimSpace(strings.TrimPrefix(raw, "'"))
+			p.idx++
+			out = append(out, &ExprStmt{Expr: nil, Comment: cm, EmptyLib: -1})
 			continue
 		}
 		code, comment := p.cur()
@@ -214,6 +237,20 @@ func (p *stmtParser) parseStmt(kw, rest, comment string) (Stmt, error) {
 			p.idx++
 			return &ExprStmt{Expr: e, Comment: comment, Mask: true}, nil
 		}
+		// 语句级赋值：顶层「＝」左边是目标、右边是值。
+		// 表达式里的「＝」是比较，两者字形相同，只能靠位置区分。
+		if l, r, ok := splitAssign(code); ok {
+			le, err := ParseExprText(l, p.env)
+			if err != nil {
+				return nil, err
+			}
+			re, err := ParseExprText(r, p.env)
+			if err != nil {
+				return nil, err
+			}
+			p.idx++
+			return &ExprStmt{Expr: &Call{LibraryID: 0, MethodID: 52, Params: []Expr{le, re}}, Comment: comment}, nil
+		}
 		e, err := ParseExprText(rest, p.env)
 		if err != nil {
 			return nil, err
@@ -278,7 +315,7 @@ func (p *stmtParser) parseStmt(kw, rest, comment string) (Stmt, error) {
 			stopMap = map[string]bool{"循环判断尾": true}
 		case "判断循环首":
 			ls.Kind, ls.Condition = "while", firstOf(args)
-			stopMap = map[string]bool{"循环尾": true}
+			stopMap = map[string]bool{"判断循环尾": true, "循环尾": true}
 		case "计次循环首":
 			ls.Kind = "counter"
 			if len(args) > 0 {
@@ -287,7 +324,7 @@ func (p *stmtParser) parseStmt(kw, rest, comment string) (Stmt, error) {
 			if len(args) > 1 {
 				ls.Var = args[1]
 			}
-			stopMap = map[string]bool{"循环尾": true}
+			stopMap = map[string]bool{"计次循环尾": true, "循环尾": true}
 		case "变量循环首":
 			ls.Kind = "for"
 			if len(args) > 0 {
@@ -302,7 +339,7 @@ func (p *stmtParser) parseStmt(kw, rest, comment string) (Stmt, error) {
 			if len(args) > 3 {
 				ls.Var = args[3]
 			}
-			stopMap = map[string]bool{"循环尾": true}
+			stopMap = map[string]bool{"变量循环尾": true, "循环尾": true}
 		}
 		inner, term, err := p.parseBlock(stopMap)
 		if err != nil {
@@ -324,20 +361,20 @@ func (p *stmtParser) parseStmt(kw, rest, comment string) (Stmt, error) {
 		}
 		p.idx++
 		return ls, nil
-	case "判断":
+	case "判断", "判断开始":
 		p.idx++
 		sw := &SwitchStmt{}
 		for {
 			code, _ := p.cur()
 			k2, r2 := splitKeyword(code)
-			if k2 == "判断某 Case" || k2 == "判断某分支" {
+			if k2 == "判断某 Case" || k2 == "判断某分支" || k2 == "判断" {
 				_, caseComment := p.cur()
 				args, err := p.parseExprList(r2)
 				if err != nil {
 					return nil, err
 				}
 				p.idx++
-				blk, term, err := p.parseBlock(map[string]bool{"判断某 Case": true, "判断某分支": true, "默认": true, "判断结束": true})
+				blk, term, err := p.parseBlock(map[string]bool{"判断某 Case": true, "判断某分支": true, "判断": true, "默认": true, "判断结束": true})
 				if err != nil {
 					return nil, err
 				}
@@ -382,6 +419,47 @@ func (p *stmtParser) parseStmt(kw, rest, comment string) (Stmt, error) {
 		}
 	}
 	return nil, fmt.Errorf("意外的结束标记 %q", kw)
+}
+
+// splitAssign 在顶层（不在字符串/括号里）找第一个赋值号，拆成左右两段。
+// 「＝」一定表示赋值；半角「=」要排除 ==、!=、<=、>=、?= 这些比较运算符。
+func splitAssign(code string) (string, string, bool) {
+	rs := []rune(code)
+	depth := 0
+	inStr := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch r {
+		case '“', '”':
+			inStr = !inStr
+			continue
+		case '(', '[', '{':
+			if !inStr {
+				depth++
+			}
+			continue
+		case ')', ']', '}':
+			if !inStr {
+				depth--
+			}
+			continue
+		}
+		if inStr || depth != 0 {
+			continue
+		}
+		if r == '＝' {
+			return string(rs[:i]), string(rs[i+1:]), true
+		}
+		if r == '=' {
+			prevEq := i > 0 && (rs[i-1] == '=' || rs[i-1] == '!' || rs[i-1] == '<' || rs[i-1] == '>' || rs[i-1] == '?')
+			nextEq := i+1 < len(rs) && rs[i+1] == '='
+			if prevEq || nextEq {
+				continue
+			}
+			return string(rs[:i]), string(rs[i+1:]), true
+		}
+	}
+	return "", "", false
 }
 
 func firstOf(es []Expr) Expr {

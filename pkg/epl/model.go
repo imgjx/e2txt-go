@@ -6,6 +6,7 @@ package epl
 type RawSection struct {
 	Name       string
 	Key        int32
+	RawName    []byte // 段头里那 30 字节原名（原件可能带垃圾字节，写回时原样用）
 	Data       []byte
 	IsOptional bool
 	Index      int32  // 段序号（写回时按出现顺序重新赋值）

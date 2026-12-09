@@ -16,6 +16,7 @@ func buildTextEnv(f *EFile) *TextEnv {
 	}
 	cs := f.Code
 	env.MethodByClass = map[int32]map[string]int32{}
+	bareSeen := map[string]int{}
 	// 支持库
 	for i, l := range cs.Libraries {
 		if l.Name != "" {
@@ -43,6 +44,13 @@ func buildTextEnv(f *EFile) *TextEnv {
 			key2 := l.Name + "." + name
 			if _, ok := env.LibCmds[key2]; !ok {
 				env.LibCmds[key2] = [2]int32{int32(i), mid}
+			}
+			// 全库唯一的命令名可以不写库前缀（与渲染端一致）
+			bareSeen[name]++
+			if bareSeen[name] == 1 {
+				env.BareCmds[name] = [2]int32{int32(i), mid}
+			} else {
+				delete(env.BareCmds, name)
 			}
 		}
 	}

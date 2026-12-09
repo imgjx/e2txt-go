@@ -32,6 +32,8 @@ type NameMap struct {
 	varDup      map[string]bool  // 变量名在同一作用域内重复
 	varNames    map[string]bool  // 任意变量/控件用过的名字
 	varAmbiguous map[int32]bool  // 名字有歧义的变量 ID（须写成 __变量(id)）
+	bareCmd      map[string][2]int32 // 全库唯一的命令名 → (库序号, 命令号)
+	bareDup      map[string]bool     // 命令名重名或与用户标识符冲突，必须带库前缀
 	file        *EFile
 }
 
@@ -122,9 +124,42 @@ func NewNameMap(f *EFile) *NameMap {
 			}
 		}
 	}
+	nm.initBareCmds()
 	nm.computeAmbiguity()
 	nm.computeVarAmbiguity()
 	return nm
+}
+
+// initBareCmds 统计「不带库前缀也能唯一定位」的命令名。
+// 重名（不同库/不同命令号）或与子程序、DLL、常量、数据类型、变量撞名的，一律保留库前缀。
+func (nm *NameMap) initBareCmds() {
+	nm.bareCmd = map[string][2]int32{}
+	nm.bareDup = map[string]bool{}
+	for i, lib := range nm.libs {
+		for mid, name := range libCommandTable(lib) {
+			if name == "" {
+				continue
+			}
+			pair := [2]int32{int32(i), mid}
+			if prev, ok := nm.bareCmd[name]; ok && prev != pair {
+				nm.bareDup[name] = true
+				continue
+			}
+			nm.bareCmd[name] = pair
+		}
+	}
+	taken := map[string]bool{}
+	for _, n := range nm.methods { taken[n] = true }
+	for _, n := range nm.dlls { taken[n] = true }
+	for _, n := range nm.consts { taken[n] = true }
+	for _, n := range nm.structs { taken[n] = true }
+	for _, n := range nm.classes { taken[n] = true }
+	for n := range nm.varNames { taken[n] = true }
+	for n := range taken {
+		if _, ok := nm.bareCmd[n]; ok {
+			nm.bareDup[n] = true
+		}
+	}
 }
 
 // varScopeEntry 记录变量名所属的可见性分组，用于判断「同名不同变量」是否真的冲突。
@@ -274,6 +309,9 @@ func (nm *NameMap) libCommandName(libID, methodID int32) string {
 			prefix = fmt.Sprintf("库%d", libID)
 		}
 		if real := uniqueLibCommandName(lib, methodID); real != "" {
+			if _, ok := nm.bareCmd[real]; ok && !nm.bareDup[real] {
+				return real
+			}
 			return prefix + "." + real
 		}
 		return fmt.Sprintf("%s.命令#%d", prefix, methodID)
@@ -308,11 +346,11 @@ func (nm *NameMap) dataTypeName(dt int32) string {
 
 // operatorMap 对应 CallExpression.OperatorMap。
 var operatorMap = map[int32]struct{ sym string; prec, kind int }{
-	15: {"*", 2, 2}, 16: {"/", 2, 2}, 17: {"\\", 3, 2}, 18: {"%", 4, 2},
-	19: {"+", 5, 2}, 20: {"-", 5, 2}, 21: {"-", 1, 1},
-	38: {"==", 6, 3}, 39: {"!=", 6, 3}, 40: {"<", 6, 3}, 41: {">", 6, 3},
-	42: {"<=", 6, 3}, 43: {">=", 6, 3}, 44: {"?=", 6, 3},
-	45: {"&&", 7, 2}, 46: {"||", 8, 2}, 52: {"=", 9, 3},
+	15: {"×", 2, 2}, 16: {"÷", 2, 2}, 17: {"＼", 3, 2}, 18: {"％", 4, 2},
+	19: {"＋", 5, 2}, 20: {"－", 5, 2}, 21: {"-", 1, 1},
+	38: {"＝", 6, 3}, 39: {"≠", 6, 3}, 40: {"＜", 6, 3}, 41: {"＞", 6, 3},
+	42: {"≤", 6, 3}, 43: {"≥", 6, 3}, 44: {"?=", 6, 3},
+	45: {"且", 7, 2}, 46: {"或", 8, 2}, 52: {"＝", 9, 3},
 }
 
 // GenerateText 生成完整的易语言源码文本。
@@ -431,61 +469,66 @@ func writeStmts(b *strings.Builder, stmts []Stmt, indent int, nm *NameMap) {
 		switch st := s.(type) {
 		case *ExprStmt:
 			if st.Expr == nil {
-				line := pad + "__空命令"
-				if st.EmptyLib != -1 || st.EmptyMid != 0 || st.EmptyFlags != 0 {
-					line = fmt.Sprintf("%s__空命令(%d, %d, %d)", pad, st.EmptyLib, st.EmptyMid, st.EmptyFlags)
+				// 纯注释语句：直接写注释行，和易语言源码一致。
+				// 带额外标志位的空语句必须保留显式写法，否则字节码会丢东西。
+				if st.EmptyLib == -1 && st.EmptyMid == 0 && st.EmptyFlags == 0 {
+					if st.Comment != "" {
+						b.WriteString(pad + "' " + st.Comment + "\n")
+					}
+					continue
 				}
-				if st.Comment != "" {
-					line += "  '" + st.Comment
-				}
-				b.WriteString(line + "\n")
+				b.WriteString(fmt.Sprintf("%s__空命令(%d, %d, %d)%s\n", pad, st.EmptyLib, st.EmptyMid, st.EmptyFlags, trailingComment(st.Comment)))
 				continue
 			}
 			code := exprText(st.Expr, nm, 0)
 			if st.Comment != "" { code += "  '" + st.Comment }
-			if st.Mask { code = "' " + code }
+			if st.Mask { code = "'@屏蔽 " + code }
 			b.WriteString(pad + code + "\n")
 		case *UnexaminedStmt:
 			b.WriteString(pad + unexaminedText(st) + "\n")
 		case *IfStmt:
-			b.WriteString(pad + "如果真 (" + exprText(st.Condition, nm, 0) + ")" + trailingComment(st.Comment) + "\n")
+			b.WriteString(pad + ".如果真 (" + exprText(st.Condition, nm, 0) + ")" + trailingComment(st.Comment) + "\n")
 			writeStmts(b, st.Block, indent+1, nm)
-			b.WriteString(pad + "如果真结束\n")
+			b.WriteString(pad + ".如果真结束\n")
 		case *IfElseStmt:
-			b.WriteString(pad + "如果 (" + exprText(st.Condition, nm, 0) + ")" + trailingComment(st.Comment) + "\n")
+			b.WriteString(pad + ".如果 (" + exprText(st.Condition, nm, 0) + ")" + trailingComment(st.Comment) + "\n")
 			writeStmts(b, st.BlockTrue, indent+1, nm)
-			b.WriteString(pad + "否则\n")
+			b.WriteString(pad + ".否则\n")
 			writeStmts(b, st.BlockFalse, indent+1, nm)
-			b.WriteString(pad + "如果结束\n")
+			b.WriteString(pad + ".如果结束\n")
 		case *LoopStmt:
 			b.WriteString(pad + loopHeader(st, nm) + trailingComment(st.Comment) + "\n")
 			writeStmts(b, st.Block, indent+1, nm)
 			b.WriteString(pad + loopFooter(st, nm) + "\n")
 		case *SwitchStmt:
-			b.WriteString(pad + "判断 (" + exprText(st.Cases[0].Condition, nm, 0) + ")\n")
-			for _, c := range st.Cases {
+			// 易语言写法：.判断开始 (条件1) / .判断 (条件2) / .默认 / .判断结束
+			for i, c := range st.Cases {
 				cond := exprText(c.Condition, nm, 0)
 				if c.Flags != 0 {
 					cond = fmt.Sprintf("__标记(%d, %s)", c.Flags, cond)
 				}
-				b.WriteString(pad + "    判断某 Case (" + cond + ")" + trailingComment(c.Comment) + "\n")
-				writeStmts(b, c.Block, indent+2, nm)
+				if i == 0 {
+					b.WriteString(pad + ".判断开始 (" + cond + ")" + trailingComment(c.Comment) + "\n")
+				} else {
+					b.WriteString(pad + ".判断 (" + cond + ")" + trailingComment(c.Comment) + "\n")
+				}
+				writeStmts(b, c.Block, indent+1, nm)
 			}
-			b.WriteString(pad + "    默认\n")
-			writeStmts(b, st.DefaultBlock, indent+2, nm)
-			b.WriteString(pad + "判断结束\n")
+			b.WriteString(pad + ".默认\n")
+			writeStmts(b, st.DefaultBlock, indent+1, nm)
+			b.WriteString(pad + ".判断结束\n")
 		}
 	}
 }
 
 func loopHeader(l *LoopStmt, nm *NameMap) string {
 	switch l.Kind {
-	case "while": return "判断循环首 (" + exprText(l.Condition, nm, 0) + ")"
-	case "dowhile": return "循环判断首"
-	case "counter": return "计次循环首 (" + exprText(l.Count, nm, 0) + ", " + exprText(l.Var, nm, 0) + ")"
-	case "for": return "变量循环首 (" + exprText(l.Start, nm, 0) + ", " + exprText(l.End, nm, 0) + ", " + exprText(l.Step, nm, 0) + ", " + exprText(l.Var, nm, 0) + ")"
+	case "while": return ".判断循环首 (" + exprText(l.Condition, nm, 0) + ")"
+	case "dowhile": return ".循环判断首 ()"
+	case "counter": return ".计次循环首 (" + exprText(l.Count, nm, 0) + ", " + exprText(l.Var, nm, 0) + ")"
+	case "for": return ".变量循环首 (" + exprText(l.Start, nm, 0) + ", " + exprText(l.End, nm, 0) + ", " + exprText(l.Step, nm, 0) + ", " + exprText(l.Var, nm, 0) + ")"
 	}
-	return "循环首"
+	return ".循环首"
 }
 
 // trailingComment 把注释拼到语句尾部。
@@ -497,8 +540,17 @@ func trailingComment(c string) string {
 }
 
 func loopFooter(l *LoopStmt, nm *NameMap) string {
-	if l.Kind == "dowhile" { return "循环判断尾 (" + exprText(l.Condition, nm, 0) + ")" }
-	return "循环尾"
+	switch l.Kind {
+	case "while":
+		return ".判断循环尾 ()"
+	case "dowhile":
+		return ".循环判断尾 (" + exprText(l.Condition, nm, 0) + ")"
+	case "counter":
+		return ".计次循环尾 ()"
+	case "for":
+		return ".变量循环尾 ()"
+	}
+	return ".循环尾 ()"
 }
 
 // exprText 把表达式转回易语言文本（含运算符中缀）。
@@ -510,7 +562,9 @@ func exprText(e Expr, nm *NameMap, parentPrec int) string {
 	case nil:
 		return ""
 	case *NumberLit:
-		if x.IsInt { return fmt.Sprintf("%d", x.IntVal) }
+		if x.IsInt {
+			return strconv.FormatInt(int64(x.IntVal), 10)
+		}
 		return formatFloat(x.Value)
 	case *BoolLit:
 		if x.Value { return "真" }
@@ -691,10 +745,15 @@ func oadateToTime(oa float64) time.Time {
 }
 
 // formatFloat 输出可无损回读的浮点数文本（整数值补 .0，与整数常量区分）。
+// 不用科学计数法：易语言源码里 99999999 就是 99999999，不是 9.9999999e+07。
 func formatFloat(v float64) string {
-	s := strconv.FormatFloat(v, 'g', -1, 64)
-	if !strings.ContainsAny(s, ".eE") {
-		s += ".0"
+	switch {
+	case v > -1e15 && v < 1e15 && v == float64(int64(v)):
+		// 整数值直接写整数：易语言源码里就是 0、500、99999999，不写 0.0
+		return strconv.FormatFloat(v, 'f', 0, 64)
+	case v > -1e15 && v < 1e15:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return strconv.FormatFloat(v, 'g', -1, 64)
 	}
-	return s
 }

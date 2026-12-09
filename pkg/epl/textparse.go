@@ -217,6 +217,7 @@ type TextEnv struct {
 	Members  map[string]int32            // 自定义数据类型成员名 → ID
 	LibIndex map[string]int32            // 支持库文件名/名称 → 序号
 	LibCmds  map[string][2]int32         // "库名.命令名" → (库序号, 命令号)
+	BareCmds map[string][2]int32         // 不带库前缀的命令名 → (库序号, 命令号)，全库唯一时才有
 	Locals   map[int32]map[string]int32  // 子程序 ID → (局部变量/参数名 → ID)
 	MethodByClass map[int32]map[string]int32 // 程序集 ID → (子程序名 → ID)
 	Objects  map[string]int32            // 窗口/控件名 → ID
@@ -231,10 +232,61 @@ func NewTextEnv() *TextEnv {
 	return &TextEnv{
 		Methods: map[string]int32{}, Dlls: map[string]int32{}, Consts: map[string]int32{},
 		Globals: map[string]int32{}, Structs: map[string]int32{}, Members: map[string]int32{},
-		LibIndex: map[string]int32{}, LibCmds: map[string][2]int32{}, Objects: map[string]int32{}, MemberRefs: map[string][2]int32{}, AllVars: map[string]int32{},
+		LibIndex: map[string]int32{}, LibCmds: map[string][2]int32{}, BareCmds: map[string][2]int32{}, Objects: map[string]int32{}, MemberRefs: map[string][2]int32{}, AllVars: map[string]int32{},
 		ClassVars: map[int32]map[string]int32{},
 		Locals: map[int32]map[string]int32{},
 	}
+}
+
+// normalizeExprText 把易语言源码里的全角运算符换成内部使用的半角写法。
+// 字符串（“ ”）里的内容原样保留。
+func normalizeExprText(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	inStr := false
+	for _, r := range src {
+		if r == '“' || r == '”' {
+			inStr = !inStr
+			b.WriteRune(r)
+			continue
+		}
+		if inStr {
+			b.WriteRune(r)
+			continue
+		}
+		switch r {
+		case '＝':
+			b.WriteString("==")
+		case '≠':
+			b.WriteString("!=")
+		case '≤':
+			b.WriteString("<=")
+		case '≥':
+			b.WriteString(">=")
+		case '＜':
+			b.WriteString("<")
+		case '＞':
+			b.WriteString(">")
+		case '＋':
+			b.WriteString("+")
+		case '－':
+			b.WriteString("-")
+		case '×':
+			b.WriteString("*")
+		case '÷':
+			b.WriteString("/")
+		case '＼':
+			b.WriteString("\\")
+		case '％':
+			b.WriteString("%")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	out = strings.ReplaceAll(out, " 且 ", " && ")
+	out = strings.ReplaceAll(out, " 或 ", " || ")
+	return out
 }
 
 type parser struct {
@@ -297,7 +349,7 @@ func findOp(sym string) *opInfo {
 
 // ParseExprText 解析一段表达式文本。
 func ParseExprText(src string, env *TextEnv) (Expr, error) {
-	p, err := newParser(src, env)
+	p, err := newParser(normalizeExprText(src), env)
 	if err != nil {
 		return nil, err
 	}
@@ -891,6 +943,10 @@ func (p *parser) resolveCall(name string, target Expr, params []Expr) (Expr, err
 	}
 	if id, ok := p.env.Dlls[name]; ok {
 		return &Call{LibraryID: -3, MethodID: id, Target: target, Params: params}, nil
+	}
+	// 不带库前缀的支持库命令（如 信息框 / 到文本），全库唯一时才能这样写
+	if v, ok := p.env.BareCmds[name]; ok {
+		return &Call{LibraryID: v[0], MethodID: v[1], Target: target, Params: params}, nil
 	}
 	if id, ok := parseAutoID(name); ok {
 		return &Call{LibraryID: -2, MethodID: id, Target: target, Params: params}, nil
