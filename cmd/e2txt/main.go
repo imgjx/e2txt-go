@@ -32,7 +32,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const version = "0.3.7"
+const version = "0.2.7"
 
 func main() {
 	// 无参数（双击启动）→ 交互菜单；有参数 → 原有 CLI 或拖拽处理。
